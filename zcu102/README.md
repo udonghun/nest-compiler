@@ -128,4 +128,20 @@ int8 양자화의 정상 혼동). 멀티코어는 정답 + 커널 oops 0건.
 - **부팅이 안 되면 서버의 시리얼 콘솔을 본다**(`/dev/ttyUSB0`). 2026-11-11 에는 SD 루트
   파일시스템이 깨져 커널이 루트를 못 올렸다. U-Boot 를 멈추고 읽기 전용·`init=/bin/sh`
   로 띄워 `e2fsck -fy /dev/mmcblk0p2` 로 고쳤다(부팅 인자는 저장하지 않음).
+- **파일시스템 점검은 처음부터 U-Boot 에서 오프라인으로 한다.** 서버에서 `stopboot.py` 를
+  걸고 재부팅 → `setenv bootargs "... root=/dev/mmcblk0p2 ro rootflags=noload rootwait
+  init=/bin/sh"` → `run default_bootcmd` → `e2fsck -fy` 뒤 `e2fsck -fn` 이 0 인지 본다 →
+  `echo b > /proc/sysrq-trigger`. 2026-12-02 에 실행 중인 보드에서 루트만 읽기 전용으로
+  바꿔(sysrq u) 돌린 점검은 두 파일이 같은 블록을 쓰는 겹침을 잡지 못했고, 고친 파일이
+  다음 부팅에서 다시 덮였다.
+- **파일시스템이 깨졌던 뒤에는 보드 `nest-compiler-sota` 를 믿지 않는다.** `.git/HEAD`
+  가 깨지면 git 이 상위의 `/home/xilinx/.git` 을 잡아 CI 의 `git checkout -f` 가 홈
+  전체에 돈다. 서버 `~/nestc-sota` 를 `rsync --exclude=/build` 로 복사해 새로 만들고
+  `scripts/board-setup-multi.sh` 로 `build_aarch64_multi` 를 다시 짓는다.
+- **보드에 중요한 파일을 쓴 뒤에는 캐시를 비우고 다시 읽어 확인한다**
+  (`sync; echo 3 > /proc/sys/vm/drop_caches` 뒤 `sha256sum`). 2026-11-30 에는 메모리로는
+  멀쩡했던 `rc.local`·`vta4.bit` 가 카드에는 다르게 남았다.
+- 2026-12 현재 재부팅할 때마다 커널이 `EXT4-fs: recovery complete` 를 찍는다(종료가 깨끗하지
+  않다). 또 깨지면 SD 카드를 새것으로 바꾼다. 전원을 넣어도 시리얼이 조용하면 먼저
+  SD 카드를 다시 꽂아 본다(2026-12-02 접촉 불량).
 - 보드 CMA 부팅 인자는 바꾸지 않는다. 잘못 넣으면 SD 를 뽑아야 한다.
