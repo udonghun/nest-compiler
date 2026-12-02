@@ -2,7 +2,7 @@
 
 `.github/workflows/build.yml` 의 `test-board` job 이 이 폴더를 쓴다. 커밋 하나를
 연구실 서버에서 컴파일하고, ZCU102 보드의 VTA(FPGA NPU)에서 ResNet-18/50 을 실제로
-돌려 정답·시간·처리량·CMA 를 잰다.
+돌려 정답·시간·처리량·CMA 를 잰다. 공식·포크 CI 전체 구성을 한 장으로 본 것은 [CI.md](CI.md).
 
 ## 1. 기계 셋과 하는 일
 
