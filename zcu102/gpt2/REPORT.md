@@ -88,6 +88,13 @@ HF 의 `Conv1D` 는 이름만 Conv 이고 계산은 `x @ W + b` 이다. 가중�
 
 ## 6. 사용법
 
+**웹 폼으로 (권장, 휴대폰 GitHub 앱도 됨)**
+- 위치: udonghun/nest-compiler → Actions → **gpt2-chat** → **Run workflow**
+- 입력: 문장, 토큰 수(1~200), 방식(샘플링/greedy), 온도, 시드
+- 결과: 실행 페이지 Summary 에 이어 쓴 문장이 나온다
+- 동작: 보드 `~/gpt2-vta` 의 모델을 그대로 쓴다. 보드 순서 줄(`zcu102-board`)에 서며, 한 번에 약 30초 + 토큰당 0.8초 걸린다
+- 문맥: 모델은 최근 32토큰만 본다. 길게 생성할수록 앞 내용을 잊고 반복하기 쉽다
+
 **fork CI 로 돌리기 (기본)**
 - 이 브랜치의 `zcu102/gpt2/` 를 바꿔 푸시하면 `gpt2-board` workflow 가 돈다.
 - 데모 문장은 `zcu102/gpt2/demo.txt` 에 한 줄에 하나씩 적는다.
