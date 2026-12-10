@@ -4,6 +4,7 @@ GPT-2 small(124M)을 NEST-C 로 컴파일해 ZCU102 보드 VTA 에서 돌리는 
 `.github/workflows/gpt2-board.yml` 이 udonghun fork 의 `nest-gpt2` 브랜치에서 돌린다.
 
 **전체 정리(결과, 사양, 변형 규칙, 단계별 수치, 남은 문제)는 [REPORT.md](REPORT.md) 에 있다.**
+**GitHub Actions(문장 폼, 보드 CI) 사용 설명은 [ACTIONS.md](ACTIONS.md) 에 있다.**
 
 ## 구조
 
