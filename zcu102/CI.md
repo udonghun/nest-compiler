@@ -2,6 +2,8 @@
 
 2026-12-02 기준. 단계별 자세한 설명과 운영 규칙은 [README.md](README.md) 를 본다.
 
+최종 결과서: [docs/zcu102-ci-report.pdf](../docs/zcu102-ci-report.pdf) (Word 원본 [docx](../docs/zcu102-ci-report.docx), 2026-12-11).
+
 ## 1. CI 는 두 개, 설정 파일은 하나
 
 두 저장소가 같은 `.github/workflows/build.yml` 을 쓴다. 포크에는 포크 전용 커밋
