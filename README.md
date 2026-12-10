@@ -1,5 +1,81 @@
-> **udonghun fork:** 동훈이 만든 자료(GPT-2 on ZCU102, 보드 CI, 결과서)는 전부 [`donghunyu/`](donghunyu/README.md) 폴더에 있다.
-> GPT-2 문장 이어 쓰기: [Actions → gpt2-chat → Run workflow](https://github.com/udonghun/nest-compiler/actions/workflows/gpt2-chat.yml)
+# udonghun/nest-compiler
+
+[SOTA-PNU/nest-compiler](https://github.com/SOTA-PNU/nest-compiler)(ETRI NEST-C)의 개인 포크다.
+NEST-C 로 만든 모델을 **ZCU102 보드의 VTA/EVTA NPU 에서 실제로 돌려 보고**, 그 과정을 GitHub Actions 로 자동화했다.
+
+- **원래 코드:** NEST-C 원래 코드는 바꾸지 않았다.
+- **내가 만든 것:** 전부 [`donghunyu/`](donghunyu/README.md) 폴더와 workflow 3개(`.github/workflows/`)에 있다.
+- **NEST-C 설명:** 이 설명서 아래에 원래 NEST-C README 가 그대로 이어진다.
+
+## 무엇을 했나
+
+| 주제 | 내용 | 결과 |
+|---|---|---|
+| **ResNet 보드 CI** | 커밋마다 ResNet-18/50 을 컴파일해 보드 VTA 에서 추론하고, 정답·속도·CMA·커널 오류를 확인 | ResNet-18 단일 코어 장당 약 92 ms. 4코어 23.4~24.0 img/s (단일 코어 대비 약 2.2배). 정답 281/207/340, 확신도가 ETRI 기준값과 일치 |
+| **GPT-2 on VTA** | GPT-2 small(124M)을 NEST-C 로 컴파일해 보드 VTA 에서 문장 이어 쓰기 | Linear 48개 중 46개 VTA int8. 다음 토큰이 원본과 85% 일치. 토큰당 0.8 초 (같은 보드 CPU 만으로는 창당 170 초) |
+
+## 구성
+
+```
+GitHub (이 저장소)  ──job──▶  연구실 AIP 서버 (self-hosted 러너)  ──SSH──▶  ZCU102 보드
+  push / 버튼                   컴파일러 빌드, 양자화, 번들 생성              VTA 추론 (FPGA)
+  결과 요약 ◀──────────────────  판정·기록  ◀──────────────────────────────  결과
+```
+
+- **러너 위치:** 보드는 교내망 안에 있어 GitHub 클라우드 러너로는 닿지 않는다. 그래서 같은 공유기 안의 연구실 서버에 러너를 두었다.
+- **포트:** 러너가 GitHub 에 먼저 접속해 일을 가져가는 방식이라 외부 포트는 열지 않았다.
+- **줄 세우기:** 보드는 한 대다. 보드를 쓰는 작업은 모두 `zcu102-board` 줄에 서서 하나씩 돈다.
+
+## 사용법
+
+| 하고 싶은 것 | 방법 |
+|---|---|
+| **GPT-2 로 문장 이어 쓰기** | [Actions → gpt2-chat → Run workflow](https://github.com/udonghun/nest-compiler/actions/workflows/gpt2-chat.yml) 에서 영어 문장과 토큰 수(최대 200)를 넣는다. 결과는 실행 페이지 Summary 에 나온다. 휴대폰 GitHub 앱에서도 된다 |
+| 컴파일러를 고쳐 ResNet 으로 시험 | 이 저장소에 브랜치를 푸시하면 `build` 의 test-board 가 보드에서 돈다 (약 40분). 직접 돌리려면 [Actions → build → Run workflow](https://github.com/udonghun/nest-compiler/actions/workflows/build.yml) |
+| GPT-2 를 고쳐 시험 | `donghunyu/gpt2/` 를 고쳐 `main` 에 푸시하면 `gpt2-board` 가 돈다 (약 8분). 직접 돌리려면 [Actions → gpt2-board → Run workflow](https://github.com/udonghun/nest-compiler/actions/workflows/gpt2-board.yml) |
+| 실행 기록 | [Actions](https://github.com/udonghun/nest-compiler/actions) |
+
+**지킬 것**
+- **보드 단계에서는 취소하지 않는다.** "보드 실행", "코어 1개", "multi-EVTA" 같은 단계에서 취소하면 FPGA 메모리(CMA)가 반납되지 않아 보드를 재부팅해야 한다. 서버 단계(컴파일, 준비)에서는 취소해도 된다.
+- **문서만 고칠 때는** 커밋 메시지에 `[skip ci]` 를 넣는다. `.md` 나 GPT-2 파일만 바뀐 푸시에는 ResNet 시험이 돌지 않는다.
+- **교수님 저장소(SOTA-PNU)에는 직접 PR 한다.** 이 포크에서 성과(정확도 유지 + 속도·처리량·메모리 개선)를 확인한 뒤에만 올린다.
+
+## 폴더
+
+```
+donghunyu/
+├── README.md     자료 안내 (문서 목록, 브랜치 설명, GitHub 밖의 작업 폴더)
+├── gpt2/         GPT-2 코드와 문서
+│   ├── REPORT.md    전체 정리: 결과, 사양, 왜 small 인가, 변형 규칙 R1~R9, 단계별 수치, 남은 문제
+│   ├── ACTIONS.md   GitHub Actions 설명 (workflow, 러너, 문장 폼, 주의할 것)
+│   └── README.md    파일 설명과 사용법
+└── resnet/       ResNet 보드 CI
+    ├── README.md    운영·고장 복구 (CMA, SD 카드, 오프라인 fsck)
+    ├── CI.md        CI 한눈에 보기
+    ├── docs/        보드 CI 결과서 (PDF, Word)
+    ├── scripts/, ci/   번들 생성·보드 실행 스크립트, 컴파일러 패치 (18·50 공통)
+    ├── 단일코어/18, 단일코어/50      모델 설정
+    └── 멀티코어/18, 멀티코어/50      모델 설정 (18: 2·4코어, 50: 3·4코어)
+
+.github/workflows/
+├── build.yml        원래 NEST-C CI + ResNet 보드 시험(test-board)
+├── gpt2-board.yml   GPT-2 보드 설치·정확도 시험·데모
+└── gpt2-chat.yml    GPT-2 문장 이어 쓰기 입력 폼
+```
+
+**먼저 볼 문서:** [GPT-2 전체 정리](donghunyu/gpt2/REPORT.md) · [보드 CI 결과서](donghunyu/resnet/docs/zcu102-ci-report.pdf) · [GitHub Actions 설명](donghunyu/gpt2/ACTIONS.md)
+
+## 환경
+
+| 장비 | 내용 |
+|---|---|
+| ZCU102 보드 | Ubuntu 18.04 (aarch64). 부팅 때 ETRI 4코어 EVTA 비트스트림을 올린다. CMA 256 MB |
+| 연구실 AIP 서버 | 러너 `sota-aip-fork`. 도커(NEST-C SDK 이미지)에서 컴파일한다 |
+| 컴파일러 | 이 저장소 커밋을 서버에서 증분 빌드 (`model-compiler`, `image-classifier`) |
+
+---
+
+# 원래 NEST-C README
 
 <!---![NEST-C Logo](docs/nestc/logo_nestc.png)-->
 <img src="./docs/nestc/logo_nestc.png" width="300">
