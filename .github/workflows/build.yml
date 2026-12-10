@@ -15,7 +15,8 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: ["**"]
+    # gpt2-vta 는 gpt2-board.yml 만 돌린다 (ResNet 보드 시험을 다시 돌리지 않는다).
+    branches: ["**", "!gpt2-vta"]
   workflow_dispatch:
     inputs:
       test_all:
