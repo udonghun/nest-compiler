@@ -11,6 +11,7 @@
 옵션: -n 생성 토큰 수(30), --topk 40, --temp 0.8, --seed 1234, --greedy
 VTA 는 /dev/xlnk 를 쓰므로 실행기는 root 로 돈다. 생성 중 Ctrl+C 를 누르지 않는다
 (VTA 가 열린 채 끊기면 CMA 가 반납되지 않아 보드를 재부팅해야 한다).
+문장 하나를 생성할 때마다 끝에서 페이지 캐시를 비우고 CmaFree 를 보여 준다(손으로 청소할 필요 없음).
 """
 import argparse, json, os, re, subprocess, sys
 
@@ -69,7 +70,33 @@ class Tok:
         return bytearray(self.u2b[c] for c in "".join(self.dec[i] for i in ids)).decode("utf-8", errors="replace")
 
 
+def cma_free():
+    for line in open("/proc/meminfo"):
+        if line.startswith("CmaFree"):
+            return int(line.split()[1])
+    return -1
+
+
+def clean_cma():
+    """페이지 캐시를 비운다. 가중치 파일을 읽은 캐시가 CMA 영역을 차지해 CmaFree 가 바닥으로
+    보이면 다음 VTA 실행(CI 포함)이 CMA 부족으로 멈추기 때문이다. 명령 하나가 끝날 때마다 부른다."""
+    try:
+        os.sync()
+        with open("/proc/sys/vm/drop_caches", "w") as f:
+            f.write("3\n")
+    except PermissionError:  # root 가 아니면 sudo 로 (비밀번호를 묻지 않는 경우만)
+        subprocess.call("sync; echo 3 | sudo -n tee /proc/sys/vm/drop_caches >/dev/null", shell=True)
+    print("  [CMA 여유 %d kB, 페이지 캐시 비움]" % cma_free())
+
+
 def generate(tok, ids, a):
+    try:
+        return _generate(tok, ids, a)
+    finally:
+        clean_cma()
+
+
+def _generate(tok, ids, a):
     cmd = [os.path.join(HERE, "gpt2_run"), os.path.join(HERE, "layers"), os.path.join(HERE, "glue"), "--gen", str(a.n),
            "1" if a.greedy else str(a.topk), str(a.temp), str(a.seed)]
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)

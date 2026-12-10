@@ -71,7 +71,7 @@ sudo python3 gpt2_chat.py "The meaning of life is" -n 30 --greedy
 sudo python3 gpt2_chat.py                                            # 대화형
 ```
 
-생성 중에는 Ctrl+C 를 누르지 않는다.
+생성 중에는 Ctrl+C 를 누르지 않는다. 문장마다 끝에서 페이지 캐시를 자동으로 비운다(CMA 청소).
 
 ## 지금까지의 결과 (2026-12-11, 서버)
 

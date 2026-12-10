@@ -108,8 +108,9 @@ python gen_glue.py --out out
 ```sh
 cd ~/gpt2-vta
 sudo python3 gpt2_chat.py "We wish you a merry" -n 30
-sync; echo 3 | sudo tee /proc/sys/vm/drop_caches   # 끝나면 페이지 캐시 비우기 (CMA)
 ```
+
+문장 하나를 생성할 때마다 `gpt2_chat.py` 가 끝에서 페이지 캐시를 비우고 CmaFree 를 보여 준다. 손으로 청소할 필요는 없다.
 
 생성 중에는 Ctrl+C 를 누르지 않는다. VTA 가 열린 채 끊기면 보드를 재부팅해야 한다.
 
