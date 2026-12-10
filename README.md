@@ -114,6 +114,38 @@ GitHub (이 저장소)  ──job──▶  연구실 AIP 서버 (self-hosted �
   - `board-test.sh` 의 `R=` 줄
   - yml 의 `bash donghunyu/...` 줄
 
+### 교수님이 SOTA-PNU 에서 우리 보드로 돌리실 때
+
+위 PR 이 SOTA-PNU `main` 에 합쳐진 뒤부터 된다. GitHub 은 기본 브랜치(`main`)에 있는 workflow 에만 Run workflow 버튼을 보여 준다.
+
+**미리 갖춰져 있어야 하는 것**
+
+| 항목 | 상태 |
+|---|---|
+| 카드 | `resnet-board.yml` 이 SOTA-PNU `main` 에 있고, `if:` 줄이 SOTA-PNU 를 허용한다 |
+| 러너 | SOTA-PNU → Settings → Actions → Runners 에 `sota-aip-zcu102` 가 **Idle**(초록)로 떠 있다. 연구실 AIP 서버에서 서비스로 돌기 때문에 서버가 켜져 있으면 늘 떠 있다 |
+| 보드 | 연구실 ZCU102 가 켜져 있고 공유기에 연결되어 있다 |
+| 권한 | 버튼은 SOTA-PNU 저장소 쓰기 권한이 있는 계정에서만 보인다 |
+
+**돌리는 법**
+
+| 방법 | 하는 일 |
+|---|---|
+| **버튼** | SOTA-PNU → **Actions** → 왼쪽 **resnet-board** → 오른쪽 **Run workflow** → 브랜치 `main` → 초록 **Run workflow**. 입력할 값은 없다 |
+| **푸시** | 컴파일러를 고쳐 SOTA-PNU 안의 브랜치에 푸시하거나 PR 을 열면 자동으로 돈다 |
+
+결과는 실행 페이지 맨 아래 **Summary** 표에 나온다. 정답, ms/장, img/s, CMA, oops 가 들어 있고, 위 기준값과 비교하면 된다.
+
+**알아 두실 것**
+- **대기:** 실행이 "Queued" 에 오래 머물면 두 가지 중 하나다.
+  - 러너가 Offline 이다.
+  - 이 포크의 보드 시험이 같은 보드를 쓰는 중이다.
+
+  저장소가 다르면 서로 순서를 맞추지 못하므로 포크와 SOTA-PNU 를 동시에 돌리지 않도록 미리 말씀 주시면 좋다.
+- **취소:** single·multi(보드 VTA) 단계 중에는 취소하지 않는다. 취소하면 FPGA 메모리가 반납되지 않아 보드를 재부팅해야 한다. setup·compiler 단계에서는 취소해도 된다.
+- **이상할 때:** 러너 Offline, 보드 무응답, CMA 부족 같은 문제는 서버·보드를 관리하는 이 포크 주인(udonghun)에게 연락한다. 보드 접속 정보는 공개 저장소에 적지 않는다.
+- **GPT-2:** `gpt2-board.yml`·`gpt2-chat.yml` 과 `donghunyu/gpt2/` 도 같은 방식으로 SOTA-PNU 에 올리면, 같은 러너로 문장 이어 쓰기 폼(gpt2-chat)을 쓰실 수 있다. 이 카드들은 AIP 서버의 `~/gpt2` 파이썬 환경과 보드의 `~/gpt2-vta` 를 쓴다. 두 저장소의 러너가 같은 서버 계정에서 돌아 그대로 쓸 수 있다.
+
 ## 폴더
 
 ```
