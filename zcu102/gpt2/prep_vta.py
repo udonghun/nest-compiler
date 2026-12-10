@@ -29,7 +29,10 @@ def main():
     ap.add_argument("--calib", type=int, default=64); ap.add_argument("--ntest", type=int, default=20)
     ap.add_argument("--a", type=float, default=0.8); ap.add_argument("--c", type=float, default=1.0)
     ap.add_argument("--d", type=float, default=0.5)
+    ap.add_argument("--float", default="", help="float(ARM)로 남길 층, 쉼표 구분")
+    ap.add_argument("--nheld", type=int, default=100, help="보정에 안 쓴 생성 문장 창 수(평가용)")
     a = ap.parse_args()
+    floats = [n for n in a.float.split(",") if n]
     S = a.seq
     for sub in ("layers", "glue", "inputs"):
         os.makedirs(os.path.join(a.out, sub), exist_ok=True)
@@ -49,11 +52,17 @@ def main():
         for w in cal:
             forward(m, R, emb(w))
 
-    st = []
+    st, fl = [], []
     with open(os.path.join(a.out, "layers", "list.txt"), "w") as f:
-        f.write("\n".join(names) + "\n")
+        f.write("\n".join(n for n in names if n not in floats) + "\n")
+    with open(os.path.join(a.out, "layers", "float.txt"), "w") as f:
+        f.write("\n".join(floats) + ("\n" if floats else ""))
     for n in names:
         W, b = L[n]
+        if n in floats:  # 원래 가중치 W[N,K], b[N] 를 그대로 둔다
+            fl += [W.numpy().reshape(-1), b.numpy()]
+            print(f"{n:9s} float (ARM)")
+            continue
         xa, ya = R[n].xa.clamp(min=1e-5), R[n].ya.clamp(min=1e-5)
         wa = W.abs().amax(0).clamp(min=1e-5)
         s = (xa ** a.a / wa ** (1 - a.a)).clamp(min=1e-3)
@@ -71,6 +80,7 @@ def main():
         st += [s.numpy(), t.numpy()]
         print(f"{n:9s} x' {xr:7.2f}  y' {yr:7.2f}  W' [{Wp.min().item():6.2f},{Wp.max().item():6.2f}]")
     np.concatenate(st).astype(np.float32).tofile(os.path.join(a.out, "glue", "st.bin"))
+    (np.concatenate(fl) if fl else np.zeros(0)).astype(np.float32).tofile(os.path.join(a.out, "glue", "float.bin"))
 
     P = []
     for blk in tr.h:
@@ -78,14 +88,25 @@ def main():
     P += [tr.ln_f.weight, tr.ln_f.bias]
     np.concatenate([p.detach().numpy() for p in P]).astype(np.float32).tofile(os.path.join(a.out, "glue", "glue.bin"))
     tr.wte.weight.detach().numpy().astype(np.float32).tofile(os.path.join(a.out, "glue", "head.bin"))
+    tr.wpe.weight.detach().numpy().astype(np.float32).tofile(os.path.join(a.out, "glue", "wpe.bin"))
 
+    # 시험 창: t = 고정 문장(TEXT) 20개, h = 보정에 안 쓴 생성 문장(시드 999) nheld 개
     ids_all = tok(TEXT)["input_ids"]
     step = max(1, (len(ids_all) - S) // max(1, a.ntest - 1))
-    for i in range(a.ntest):
-        w = ids_all[i * step: i * step + S]
-        emb(w).numpy().astype(np.float32).tofile(os.path.join(a.out, "inputs", f"x_{i:02d}.bin"))
+    wins = [("t%02d" % i, ids_all[i * step: i * step + S]) for i in range(a.ntest)]
+    torch.manual_seed(999)
+    held = []
+    while len(held) < a.nheld:
+        x = tok("The", return_tensors="pt")["input_ids"]
         with torch.no_grad():
-            np.save(os.path.join(a.out, "inputs", f"ref_{i:02d}.npy"), hf(torch.tensor([w])).logits[0, -1].numpy())
+            g = hf.generate(x, do_sample=True, top_k=40, max_length=S * 10, min_length=S * 10,
+                            pad_token_id=tok.eos_token_id)[0].tolist()
+        held += [g[i * S:(i + 1) * S] for i in range(10)]
+    wins += [("h%03d" % i, w) for i, w in enumerate(held[: a.nheld])]
+    for name, w in wins:
+        emb(list(w)).numpy().astype(np.float32).tofile(os.path.join(a.out, "inputs", f"x_{name}.bin"))
+        with torch.no_grad():
+            np.save(os.path.join(a.out, "inputs", f"ref_{name}.npy"), hf(torch.tensor([list(w)])).logits[0, -1].numpy())
     print("준비 끝:", a.out)
 
 

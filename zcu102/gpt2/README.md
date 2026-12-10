@@ -44,6 +44,33 @@ VTA 번들들은 전역 명령 큐 `vtaCmdH` 하나를 같이 쓴다. 그래서 
 | `export_gpt2.py`, `check_onnx.py` | 전체 모델 ONNX 를 만들고 검증한다 (CPU 단일 번들 시험용) |
 | `sim_smooth.py` | int8 양자화 시뮬레이션 |
 
+## float 로 남기는 층 (R9)
+
+int8 로 두었을 때 정확도를 가장 많이 떨어뜨리는 층 2개(`l4_fc`, `l7_fc2`)는 VTA 대신 ARM float 로 계산한다.
+`sim_float.py` 의 시뮬레이션으로 골랐다. workflow 의 `FLOAT_LAYERS` 로 바꿀 수 있다.
+
+| 구성 (시뮬레이션, 120창) | top-1 |
+|---|---|
+| 전부 int8 | 108/120 |
+| `l4_fc`, `l7_fc2` 만 float | 113/120 |
+| float 층을 12~24개로 늘림 | 110~113/120 (늘려도 좋아지지 않음) |
+
+## 문장 이어 쓰기 (보드)
+
+`gpt2_chat.py` 는 GPT-2 BPE 토크나이저를 표준 라이브러리만으로 구현한 것이다(보드는 Python 3.6).
+`check_gen.py` 로 서버에서 HF 토크나이저와 같은지 확인했다(7/7). 실행기는 `--gen` 모드로 토큰을 하나씩 만든다.
+창은 최근 32토큰이다.
+
+```sh
+# 보드에서 (workflow 가 ~/gpt2-vta 에 빌드해 둔 뒤)
+cd ~/gpt2-vta
+sudo python3 gpt2_chat.py "The meaning of life is" -n 30            # top-k 40, temp 0.8
+sudo python3 gpt2_chat.py "The meaning of life is" -n 30 --greedy
+sudo python3 gpt2_chat.py                                            # 대화형
+```
+
+생성 중에는 Ctrl+C 를 누르지 않는다.
+
 ## 지금까지의 결과 (2026-12-11, 서버)
 
 | 구성 | top-1 (20창) | 창당 시간 (x86) |
@@ -52,3 +79,7 @@ VTA 번들들은 전역 명령 큐 `vtaCmdH` 하나를 같이 쓴다. 그래서 
 | 같은 번들을 보드 aarch64 에서 | 2/2 | 170 s |
 | 층 번들 + 실행기, CPU float | 20/20 | 87 ms |
 | 층 번들 + 실행기, CPU int8, R8 | 17/20 | 148 ms |
+| 같은 구성, 보드 VTA (run 48601954616) | 15/20 | 0.99 s (CPU 단일 번들 170 s) |
+| float 층 2개, 서버 CPU int8 (120창) | 110/120 | 137 ms |
+| float 층 2개, 서버 CPU float (120창) | 120/120 | - |
+| 서버 CPU float, `--gen` greedy 40토큰 | HF 와 40/40 같음 | 77 ms/토큰 |

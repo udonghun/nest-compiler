@@ -30,6 +30,8 @@ jobs:
     env:
       BOARD_SRC: /home/xilinx/nest-compiler-sota
       BOARD_DIR: /home/xilinx/gpt2-vta
+      # int8 로 두면 정확도가 가장 많이 떨어지는 층 (서버 시뮬레이션 sim_float.py 로 고름). ARM float 로 계산한다.
+      FLOAT_LAYERS: l4_fc,l7_fc2
     steps:
       - uses: actions/checkout@v4
         with:
@@ -67,16 +69,15 @@ jobs:
           set -euo pipefail
           cd zcu102/gpt2
           rm -rf out
-          "$PY" prep_vta.py --out out 2>&1 | grep -v -iE 'warn|attention mask|Setting' | tee ../../logs/prep.log
+          "$PY" prep_vta.py --out out --float "$FLOAT_LAYERS" 2>&1 | grep -v -iE 'warn|attention mask|Setting' | tee ../../logs/prep.log
           "$PY" gen_glue.py --out out
 
-      - name: VTA 번들 48개 (서버)
+      - name: VTA 번들 (서버)
         timeout-minutes: 40
         run: |
           set -euo pipefail
           cd zcu102/gpt2
           ./compile_layers.sh vta out/vta | tee ../../logs/compile.log
-          grep -q 'vta: 48 / 48' ../../logs/compile.log
 
       - name: int8 예상 정확도 (서버 CPU int8, 같은 프로파일)
         timeout-minutes: 30
@@ -84,7 +85,7 @@ jobs:
           set -euo pipefail
           cd zcu102/gpt2
           ./compile_layers.sh q8 out/q8 | tail -1
-          ./run_server.sh out/q8 2>&1 | grep -v -i warning | tail -3 | tee ../../logs/server-q8.log
+          OMP_NUM_THREADS=4 ./run_server.sh out/q8 2>&1 | grep -v -i warning | tail -3 | tee ../../logs/server-q8.log
 
       - name: 보드로 전송
         run: |
@@ -94,16 +95,20 @@ jobs:
           mkdir -p pack/layers pack/glue pack/inputs
           for d in vta/*/; do n=$(basename $d); mkdir -p pack/layers/$n
             cp $d/$n.cpp $d/$n.h $d/$n.weights.bin $d/VTARuntime.h pack/layers/$n/; done
-          cp glue/gpt2_run.cpp glue/glue.bin glue/st.bin glue/head.bin pack/glue/
+          cp glue/gpt2_run.cpp glue/glue.bin glue/st.bin glue/float.bin glue/head.bin glue/wpe.bin pack/glue/
           cp inputs/x_*.bin pack/inputs/
-          cp ../board-gpt2.sh pack/
+          cp ../board-gpt2.sh ../gpt2_chat.py ../demo.txt pack/
+          mkdir -p pack/tokenizer
+          TD=$(dirname "$(ls $HOME/.cache/huggingface/hub/models--gpt2/snapshots/*/vocab.json | head -1)")
+          cp -L "$TD/vocab.json" "$TD/merges.txt" pack/tokenizer/
           du -sh pack
           ssh board "rm -rf $BOARD_DIR && mkdir -p $BOARD_DIR"
+          # 보드에 남는 것: 위 폴더 하나(약 330 MB). 다음 실행 때 지우고 새로 만든다.
           tar -C pack -cf - . | ssh board "tar -C $BOARD_DIR -xf -"
 
       # 이 단계부터 VTA 가 열린다. 취소하지 않는다.
       - name: 보드 실행 (VTA)
-        timeout-minutes: 40
+        timeout-minutes: 60
         run: |
           set -uo pipefail
           . "$RUNNER_TEMP/board.sh"
@@ -126,16 +131,23 @@ jobs:
         run: |
           {
             echo '### gpt2-board (ZCU102 VTA)'
-            echo '- 모델: GPT-2 small, 입력 32토큰, 다음 토큰 top-1 을 HF fp32 와 비교 (시험 창 20개)'
-            echo '- Linear 48개 VTA int8 (R8 채널별 스케일 이동), LayerNorm·어텐션·GELU·lm_head 는 ARM float'
+            echo '- 모델: GPT-2 small, 입력 32토큰, 다음 토큰 top-1 을 HF fp32 와 비교'
+            echo '  (시험 = 고정 문장 20창, 보류 = 보정에 안 쓴 생성 문장 100창)'
+            echo "- Linear 48개 중 $FLOAT_LAYERS 를 뺀 층은 VTA int8 (R8 채널별 스케일 이동)"
+            echo '- LayerNorm·어텐션·GELU·lm_head 와 float 층은 ARM float (OpenMP 4코어)'
             echo ''
             echo '| 항목 | 값 |'
             echo '|---|---|'
-            echo "| 서버 CPU int8 (예상) | $(grep -o 'top-1 일치 [0-9]*/[0-9]*' logs/server-q8.log 2>/dev/null || echo -) |"
-            echo "| 보드 VTA | $(grep -o 'top-1 일치 [0-9]*/[0-9]*' logs/board-compare.log 2>/dev/null || echo -) |"
+            echo "| 서버 CPU int8 (예상) | $(grep -o 'top-1 일치 .*)' logs/server-q8.log 2>/dev/null || echo -) |"
+            echo "| 보드 VTA | $(grep -o 'top-1 일치 .*)' logs/board-compare.log 2>/dev/null || echo -) |"
             echo "| 보드 창당 시간 | $(grep '^창당 평균' logs/board.log 2>/dev/null | sed 's/^창당 평균 //' || echo -) |"
             echo "| CMA | $(grep 'CMA 여유' logs/board.log 2>/dev/null | sed 's/^ *//' | paste -sd ' / ' || echo -) |"
             echo "| 커널 oops | $(grep -o '커널 oops [0-9]*건' logs/board.log 2>/dev/null || echo -) |"
+            echo ''
+            echo '#### 문장 이어 쓰기 (보드 VTA, 30토큰)'
+            echo '```'
+            sed -n '/^== 문장 이어 쓰기/,/CMA 여유 .*실행 뒤/p' logs/board.log 2>/dev/null | sed '1d;$d' || true
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4

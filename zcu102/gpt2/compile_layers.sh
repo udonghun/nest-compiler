@@ -43,3 +43,4 @@ export -f mc one; export MODE OUT UP IMG PY
 xargs -P "$JOBS" -I{} bash -c 'one {}' < out/layers/list.txt | grep -v ' ok$' || true
 ok=0; for n in $(cat out/layers/list.txt); do [ -s $OUT/$n/$n.weights.bin ] && ok=$((ok+1)); done
 echo "$MODE: $ok / $(wc -l < out/layers/list.txt) 층 완료"
+[ "$ok" = "$(wc -l < out/layers/list.txt)" ]
