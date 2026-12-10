@@ -3,8 +3,8 @@ name: gpt2-chat
 # GPT-2 문장 이어 쓰기 (ZCU102 보드 VTA). Actions 탭 → gpt2-chat → Run workflow 에서
 # 문장을 넣고 실행하면, 결과 문장이 이 실행의 Summary 와 로그에 나온다. 휴대폰 GitHub 앱에서도 된다.
 #
-# 보드의 ~/gpt2-vta 에 gpt2-board(nest-gpt2 브랜치)가 빌드해 둔 모델을 그대로 쓴다. 컴파일은 하지 않는다.
-# 토크나이저·실행 스크립트(gpt2_chat.py)는 nest-gpt2 브랜치의 최신 것을 매번 보드로 보낸다.
+# 보드의 ~/gpt2-vta 에 gpt2-board 가 빌드해 둔 모델을 그대로 쓴다. 컴파일은 하지 않는다.
+# 토크나이저·실행 스크립트(donghunyu/gpt2/gpt2_chat.py)는 main 의 최신 것을 매번 보드로 보낸다.
 # 생성 수는 최대 200토큰(토큰당 약 0.8초). 모델은 최근 32토큰만 보고 다음 단어를 고른다.
 on:
   workflow_dispatch:
@@ -55,8 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: nest-gpt2
-          sparse-checkout: zcu102/gpt2
+          sparse-checkout: donghunyu/gpt2
 
       - name: 입력 확인
         run: |
@@ -83,8 +82,8 @@ jobs:
             StrictHostKeyChecking accept-new
           EOF
           ssh -F "$RUNNER_TEMP/board.conf" board "test -x $BOARD_DIR/gpt2_run" || {
-            echo "::error::보드에 모델이 없습니다. 먼저 nest-gpt2 브랜치의 gpt2-board 를 한 번 돌리세요."; exit 1; }
-          scp -F "$RUNNER_TEMP/board.conf" zcu102/gpt2/gpt2_chat.py board:$BOARD_DIR/
+            echo "::error::보드에 모델이 없습니다. 먼저 Actions → gpt2-board → Run workflow 를 한 번 돌리세요."; exit 1; }
+          scp -F "$RUNNER_TEMP/board.conf" donghunyu/gpt2/gpt2_chat.py board:$BOARD_DIR/
           ssh -F "$RUNNER_TEMP/board.conf" board "sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
             c=\$(awk '/^CmaFree/{print \$2}' /proc/meminfo); echo \"CMA 여유 \$c kB\"
             [ \"\$c\" -ge 150000 ] || { echo 'CMA 가 모자랍니다 (보드 재부팅 필요)'; exit 1; }"

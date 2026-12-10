@@ -2,7 +2,7 @@
 
 2026-12-02 기준. 단계별 자세한 설명과 운영 규칙은 [README.md](README.md) 를 본다.
 
-최종 결과서: [docs/zcu102-ci-report.pdf](../docs/zcu102-ci-report.pdf) (Word 원본 [docx](../docs/zcu102-ci-report.docx), 2026-12-11).
+최종 결과서: [docs/zcu102-ci-report.pdf](docs/zcu102-ci-report.pdf) (Word 원본 [docx](docs/zcu102-ci-report.docx), 2026-12-11).
 
 ## 1. CI 는 두 개, 설정 파일은 하나
 
@@ -19,7 +19,7 @@
 | 용도 | 성과가 확인된 것만 올린다 | 실험 |
 
 - 포크에서 온 PR 은 어느 job 도 self-hosted 러너에서 돌지 않는다(남의 코드가 서버에서 돌지 않게).
-- 보드 시험에 필요한 스크립트·모델 설정·패치는 전부 이 저장소의 `zcu102/` 에 있다.
+- 보드 시험에 필요한 스크립트·모델 설정·패치는 전부 이 저장소의 `donghunyu/resnet/` 에 있다.
   예전의 별도 저장소(nestc-zcu102)는 쓰지 않는다.
 - **고치는 순서:** 포크에 브랜치를 푸시해 보드 시험을 본다 → 성과가 있으면 그 커밋만
   공식 main 위로 cherry-pick 해 공식 저장소에 브랜치로 올리고 PR 을 연다.
@@ -57,7 +57,7 @@
 
 | 단계 | 어디서 | 하는 일 |
 |---|---|---|
-| ① checkout | 서버 | `zcu102/` 만 받는다 |
+| ① checkout | 서버 | `donghunyu/resnet/` 만 받는다 |
 | ② 보드 접속 준비 | 서버 | job 전용 ssh 설정, 보드 `CmaFree` 출력 |
 | ③ 컴파일러 빌드 | 서버 | `~/nestc-sota` 를 그 커밋으로 → `patch_tiling` → 도커에서 `model-compiler` 증분 빌드(약 2분) |
 | ④ 보드 런타임 빌드 | 보드 | 같은 커밋을 받아 보드 패치 3개 → `build_aarch64_multi` 에서 vtalib 빌드 |

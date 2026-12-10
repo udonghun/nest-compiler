@@ -16,6 +16,8 @@ on:
     branches: [main]
   push:
     branches: ["**"]
+    # GPT-2·문서만 바뀌면 ResNet 보드 시험(약 40분)은 돌리지 않는다. GPT-2 는 gpt2-board.yml 이 맡는다.
+    paths-ignore: ["donghunyu/gpt2/**", "donghunyu/docs/**", "donghunyu/README.md", "**/*.md", ".github/workflows/gpt2-*.yml"]
   workflow_dispatch:
     inputs:
       test_all:
@@ -209,14 +211,15 @@ jobs:
       BOARD_SRC: /home/xilinx/nest-compiler-sota
       DOCKER_IMAGE: leejaymin/nestc-ssh:latest
       TOOLS_IN_CONTAINER: /src/build/glow/bin
-      SINGLE_MODELS: "resnet18 resnet50"
-      MULTI_MODELS: "resnet18-4core resnet50-3core"
+      # donghunyu/resnet/ 아래 설정 파일 경로(.conf 뺀 것). 결과 이름은 끝 부분(resnet18 등)을 쓴다.
+      SINGLE_MODELS: "단일코어/18/resnet18 단일코어/50/resnet50"
+      MULTI_MODELS: "멀티코어/18/resnet18-4core 멀티코어/50/resnet50-3core"
 
     steps:
       # 컴파일러 소스는 서버의 ~/nestc-sota 에서 증분 빌드하므로, 여기서는 zcu102/ 만 받는다.
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: zcu102
+          sparse-checkout: donghunyu/resnet
 
       # ~/.ssh/config 는 건드리지 않고 이 job 전용 설정 파일을 쓴다.
       - name: 보드 접속 준비
@@ -255,7 +258,7 @@ jobs:
           echo "VTALIB_SHA=$(git -C vta/vtalib rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "nest-compiler $(git log --oneline -1)"
           echo "vta_lib       $(git -C vta/vtalib log --oneline -1)"
-          python3 "$GITHUB_WORKSPACE/zcu102/ci/patch_tiling.py" "$UP"
+          python3 "$GITHUB_WORKSPACE/donghunyu/resnet/ci/patch_tiling.py" "$UP"
           docker run --rm -v "$UP":/root/nestc -w /root/nestc/build "$DOCKER_IMAGE" \
             bash -c "ninja model-compiler image-classifier 2>&1 | tail -20"
 
@@ -265,7 +268,7 @@ jobs:
         run: |
           set -euo pipefail
           . "$RUNNER_TEMP/board.sh"
-          cd zcu102
+          cd donghunyu/resnet
           scp ci/patch_transpose.py ci/patch_relu_rescale.py ci/patch_vta_max_xfer.py board:/home/xilinx/
           ssh board "set -euo pipefail
             cd $BOARD_SRC
@@ -279,7 +282,7 @@ jobs:
             python3 /home/xilinx/patch_vta_max_xfer.py $BOARD_SRC
             echo \"--- build_aarch64_multi vtalib ---\"
             make -C $BOARD_SRC/build_aarch64_multi/vta/vtalib -j2 2>&1 | tail -4
-            " 2>&1 | tee ../logs/board-build.log
+            " 2>&1 | tee $GITHUB_WORKSPACE/logs/board-build.log
 
       # 이 단계부터 VTA 가 열린다.
       # 회로는 부팅 때 이미 4코어다. 누가 손으로 바꿔 두었을 수 있으니 한 번 더 올린다.
@@ -287,29 +290,29 @@ jobs:
         run: |
           set -eu
           . "$RUNNER_TEMP/board.sh"
-          cd zcu102
+          cd donghunyu/resnet
           scp scripts/board-build-run.sh scripts/board-bitstream.sh scripts/board-multi-run.sh \
             scripts/board-setup-multi.sh board:/home/xilinx/
           ssh board "chmod +x /home/xilinx/board-*.sh; /home/xilinx/board-bitstream.sh multi"
-          : > ../logs/summary.md
+          : > $GITHUB_WORKSPACE/logs/summary.md
           FAIL=0
           for m in $SINGLE_MODELS; do
-            OUT="$PWD/bundle-out/$m"; BB="/home/xilinx/bundles/nc-$m"
+            n=$(basename "$m"); OUT="$PWD/bundle-out/$n"; BB="/home/xilinx/bundles/nc-$n"
             rm -rf "$OUT"; mkdir -p "$OUT"
             {
               docker run --rm --user "$(id -u):$(id -g)" \
                 -v "$UP":/src -v "$PWD":/work -w /work "$DOCKER_IMAGE" \
-                bash scripts/gen-bundle.sh --conf "models/$m.conf" \
-                  --tools "$TOOLS_IN_CONTAINER" --upstream /src --out "/work/bundle-out/$m"
+                bash scripts/gen-bundle.sh --conf "$m.conf" \
+                  --tools "$TOOLS_IN_CONTAINER" --upstream /src --out "/work/bundle-out/$n"
               ssh board "rm -rf $BB; mkdir -p $BB"
               scp "$OUT"/*.cpp "$OUT"/*.h "$OUT"/*.bin "$OUT"/bundle.conf board:"$BB/"
               ssh board "set -eu; export PATH=\$HOME/bin:\$PATH
                 /home/xilinx/board-build-run.sh --bundle $BB --src $BOARD_SRC --build $BOARD_SRC/build_aarch64_multi"
-            } 2>&1 | tee "../logs/$m.log" || true
-            if grep -q '^== 전부 통과' "../logs/$m.log"; then V=통과; else V=실패; FAIL=1; fi
-            { echo "#### $m — $V"; echo '```'
-              grep -E '^\s+(OK|FAIL) ' "../logs/$m.log" || echo "(결과 줄 없음)"
-              echo '```'; } >> ../logs/summary.md
+            } 2>&1 | tee "$GITHUB_WORKSPACE/logs/$n.log" || true
+            if grep -q '^== 전부 통과' "$GITHUB_WORKSPACE/logs/$n.log"; then V=통과; else V=실패; FAIL=1; fi
+            { echo "#### $n — $V"; echo '```'
+              grep -E '^\s+(OK|FAIL) ' "$GITHUB_WORKSPACE/logs/$n.log" || echo "(결과 줄 없음)"
+              echo '```'; } >> $GITHUB_WORKSPACE/logs/summary.md
           done
           echo "FAIL=$FAIL" >> "$GITHUB_ENV"
 
@@ -317,25 +320,25 @@ jobs:
         run: |
           set -eu
           . "$RUNNER_TEMP/board.sh"
-          cd zcu102
+          cd donghunyu/resnet
           for m in $MULTI_MODELS; do
-            OUT="$PWD/multi-out/$m"; BB="/home/xilinx/bundles/nc-multi-$m"
+            n=$(basename "$m"); OUT="$PWD/multi-out/$n"; BB="/home/xilinx/bundles/nc-multi-$n"
             rm -rf "$OUT"; mkdir -p "$OUT"
             {
               docker run --rm --user "$(id -u):$(id -g)" \
                 -v "$UP":/src -v "$PWD":/work -w /work "$DOCKER_IMAGE" \
-                bash scripts/gen-bundle.sh --conf "models-multi/$m.conf" \
-                  --tools "$TOOLS_IN_CONTAINER" --upstream /src --out "/work/multi-out/$m"
+                bash scripts/gen-bundle.sh --conf "$m.conf" \
+                  --tools "$TOOLS_IN_CONTAINER" --upstream /src --out "/work/multi-out/$n"
               ssh board "rm -rf $BB; mkdir -p $BB"
               scp "$OUT"/*.cpp "$OUT"/*.h "$OUT"/*.bin "$OUT"/bundle.conf board:"$BB/"
               ssh board "set -eu; export PATH=\$HOME/bin:\$PATH
                 /home/xilinx/board-multi-run.sh --bundle $BB --src $BOARD_SRC --build $BOARD_SRC/build_aarch64_multi"
-            } 2>&1 | tee "../logs/multi-$m.log" || true
-            if grep -q '^== 전부 통과' "../logs/multi-$m.log"; then V=통과; else V=실패; echo "FAIL=1" >> "$GITHUB_ENV"; fi
-            { echo "#### $m — $V"; echo '```'
+            } 2>&1 | tee "$GITHUB_WORKSPACE/logs/multi-$n.log" || true
+            if grep -q '^== 전부 통과' "$GITHUB_WORKSPACE/logs/multi-$n.log"; then V=통과; else V=실패; echo "FAIL=1" >> "$GITHUB_ENV"; fi
+            { echo "#### $n — $V"; echo '```'
               grep -E '^   (총|장당|처리량|사용량|실행 중)|fpga_buff_|Check failed|^== (중단|실패)' \
-                "../logs/multi-$m.log" || echo "(측정값 없음)"
-              echo '```'; } >> ../logs/summary.md
+                "$GITHUB_WORKSPACE/logs/multi-$n.log" || echo "(측정값 없음)"
+              echo '```'; } >> $GITHUB_WORKSPACE/logs/summary.md
           done
 
       - name: 요약

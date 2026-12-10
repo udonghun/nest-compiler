@@ -59,7 +59,7 @@
 | 단계 | 어디서 | 하는 일 |
 |---|---|---|
 | 조건 | GitHub | `build` 가 실패하지 않았고, 포크에서 온 PR 이 아니다(남의 코드가 서버에서 돌지 않게) |
-| ① checkout | 서버 | 이 저장소의 `zcu102/` 만 받는다 |
+| ① checkout | 서버 | 이 저장소의 `donghunyu/resnet/` 만 받는다 |
 | ② 보드 접속 준비 | 서버 | job 전용 ssh 설정(`~/.ssh/config` 안 건드림), 보드 `CmaFree` 출력 |
 | ③ 컴파일러 빌드 | 서버 `~/nestc-sota` | 그 커밋으로 checkout → `patch_tiling` → 도커에서 `ninja model-compiler image-classifier` |
 | ④ 보드 런타임 빌드 | 보드 | 같은 커밋을 GitHub 에서 받음(DNS 늦으면 30초×5회 재시도) → vtalib 이 서버와 같은지 확인 → 보드 패치 3개 → `build_aarch64_multi` 에서 `make` |
@@ -74,8 +74,8 @@ int8 양자화의 정상 혼동). 멀티코어는 정답 + 커널 oops 0건.
 
 | 경로 | 내용 |
 |---|---|
-| `models/*.conf` | 코어 1개 모델 기술서. 입력 모양, 전처리, 보정 이미지, 기대 정답 |
-| `models-multi/*.conf` | 멀티 EVTA 기술서. CI 는 `resnet18-4core`, `resnet50-3core` 를 돌린다 |
+| `단일코어/18/resnet18.conf`, `단일코어/50/resnet50.conf` | 코어 1개 모델 기술서. 입력 모양, 전처리, 보정 이미지, 기대 정답 |
+| `멀티코어/18/resnet18-{2,4}core.conf`, `멀티코어/50/resnet50-{3,4}core.conf` | 멀티 EVTA 기술서. CI 는 `resnet18-4core`, `resnet50-3core` 를 돌린다 |
 | `scripts/gen-bundle.sh` | 기술서 → 번들(.cpp/.h/.bin + Main.cpp). 서버 도커 안에서 |
 | `scripts/board-build-run.sh` | 보드: 번들 빌드 → CMA 관문 → 추론 → 정답 대조 |
 | `scripts/board-multi-run.sh` | 보드: 멀티 EVTA 실행, 처리량·CMA·oops 판정 |

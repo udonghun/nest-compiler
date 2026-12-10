@@ -36,13 +36,13 @@ GitHub Actions 는 **"GitHub 에 무슨 일이 생기면, 정해 둔 컴퓨터�
 
 | workflow | 언제 도나 | 하는 일 | 걸리는 시간 |
 |---|---|---|---|
-| **build** (`build.yml`) | fork `main` 계열 브랜치에 푸시할 때 | ResNet-18/50 보드 시험 (`test-board`) | 약 40분 |
-| **gpt2-board** (`gpt2-board.yml`) | `nest-gpt2` 브랜치의 `zcu102/gpt2/` 가 바뀔 때, 또는 수동 | GPT-2 컴파일 → 보드에 설치(`~/gpt2-vta`) → 정확도 120창 → 데모 | 약 8분 |
+| **build** (`build.yml`) | 브랜치에 푸시할 때 (GPT-2·문서만 바뀌면 안 돎) | ResNet-18/50 보드 시험 (`test-board`, 스크립트는 `donghunyu/resnet/`) | 약 40분 |
+| **gpt2-board** (`gpt2-board.yml`) | `main` 의 `donghunyu/gpt2/` 코드가 바뀔 때, 또는 수동 | GPT-2 컴파일 → 보드에 설치(`~/gpt2-vta`) → 정확도 120창 → 데모 | 약 8분 |
 | **gpt2-chat** (`gpt2-chat.yml`) | **버튼을 누를 때만** | 이미 설치된 GPT-2 로 문장 이어 쓰기 | 30초 + 토큰당 0.8초 |
 
 - **gpt2-board 가 모델을 보드에 만들어 두고**, gpt2-chat 은 그것을 꺼내 쓰기만 한다.
-- GitHub 은 푸시된 커밋에 들어 있는 workflow 파일을 기준으로 돈다. 그래서 `nest-gpt2` 에 푸시하면 ResNet 시험(build)은 돌지 않는다. 이 브랜치의 `build.yml` 은 `main` 푸시에만 돈다.
-- "Run workflow" 버튼은 **기본 브랜치(`main`)에 있는 workflow** 에만 생긴다. 그래서 `gpt2-chat.yml` 은 fork `main` 에도 넣어 두었다.
+- `donghunyu/gpt2/` 나 문서(.md)만 바뀐 푸시에는 ResNet 시험(build)이 돌지 않는다(`build.yml` 의 `paths-ignore`).
+- "Run workflow" 버튼은 **기본 브랜치(`main`)에 있는 workflow** 에만 생긴다. 세 workflow 모두 `main` 에 있다.
 
 ## 4. 화면에서 보는 법
 
@@ -80,4 +80,4 @@ GitHub Actions 는 **"GitHub 에 무슨 일이 생기면, 정해 둔 컴퓨터�
 - **보드 실행 중에는 취소하지 않는다.** "보드 실행 (VTA)" 이나 "문장 이어 쓰기 (보드 VTA)" 단계에서 Cancel 을 누르면 보드 메모리(CMA)가 반납되지 않아 재부팅해야 한다. 서버 단계(준비, 컴파일)에서는 취소해도 된다.
 - **러너가 꺼져 있으면 돌지 않는다.** AIP 서버가 꺼지거나 러너가 멈추면 계속 대기만 한다. Settings → Actions → Runners 에서 Idle(대기) / Active(실행 중) / Offline(꺼짐) 을 볼 수 있다.
 - **커밋 메시지에 `[skip ci]` 를 넣으면** 푸시해도 workflow 가 돌지 않는다. 문서만 고칠 때 쓴다.
-- **보드에 모델이 없으면** gpt2-chat 이 "먼저 gpt2-board 를 한 번 돌리세요" 라고 알려 준다. Actions → gpt2-board → Run workflow(브랜치 `nest-gpt2`)로 다시 만든다.
+- **보드에 모델이 없으면** gpt2-chat 이 "먼저 gpt2-board 를 한 번 돌리세요" 라고 알려 준다. Actions → gpt2-board → Run workflow 로 다시 만든다.

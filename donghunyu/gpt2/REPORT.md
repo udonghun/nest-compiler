@@ -1,4 +1,4 @@
-# nest-gpt2: GPT-2 small 을 NEST-C 로 ZCU102 VTA 에서 실행 (2026-12-11)
+# GPT-2 small 을 NEST-C 로 ZCU102 VTA 에서 실행 (2026-12-11)
 
 ## 1. 결과 요약
 
@@ -112,8 +112,8 @@ HF 의 `Conv1D` 는 이름만 Conv 이고 계산은 `x @ W + b` 이다. 가중�
 - 문맥: 모델은 최근 32토큰만 본다. 길게 생성할수록 앞 내용을 잊고 반복하기 쉽다
 
 **fork CI 로 돌리기 (기본)**
-- 이 브랜치의 `zcu102/gpt2/` 를 바꿔 푸시하면 `gpt2-board` workflow 가 돈다.
-- 데모 문장은 `zcu102/gpt2/demo.txt` 에 한 줄에 하나씩 적는다.
+- `main` 의 `donghunyu/gpt2/` 코드를 바꿔 푸시하면 `gpt2-board` workflow 가 돈다. Actions → gpt2-board → Run workflow 로 직접 돌릴 수도 있다.
+- 데모 문장은 `donghunyu/gpt2/demo.txt` 에 한 줄에 하나씩 적는다.
 - 결과는 Actions 실행 요약에 나온다.
 
 **서버에서 (venv: torch cpu, transformers 4.49, onnx 1.16.2, onnxsim)**
@@ -159,4 +159,4 @@ sudo python3 gpt2_chat.py "We wish you a merry" -n 30
 | `run_server.sh`, `compare.py`, `check_gen.py` | 서버 검증 |
 | `sim_smooth.py`, `sim_search.py`, `sim_float.py` | int8 시뮬레이션 (R8, 층별 탐색, float 층 고르기) |
 | `export_gpt2.py`, `check_onnx.py`, `make_layers.py` | 전체 모델 ONNX, 층 ONNX 생성 함수 |
-| `../../.github/workflows/gpt2-board.yml` | fork CI (서버 → 보드) |
+| `.github/workflows/gpt2-board.yml`, `gpt2-chat.yml` (저장소 최상위) | 보드 설치·시험, 문장 입력 폼 |

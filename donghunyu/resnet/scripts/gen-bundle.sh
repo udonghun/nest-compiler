@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# 모델 기술서(models/*.conf)를 읽어 VTA 번들을 생성한다.
+# 모델 기술서(단일코어/*/*.conf, 멀티코어/*/*.conf)를 읽어 VTA 번들을 생성한다.
 #
 # PC(또는 SDK 컨테이너)에서 실행한다. model-compiler 와 image-classifier 가
 # 필요하며, 둘 다 상류를 빌드해야 생긴다. 도커 이미지에는 들어 있지 않다.
 #
 #   scripts/gen-bundle.sh \
-#     --conf models/resnet18.conf \
+#     --conf 단일코어/18/resnet18.conf \
 #     --tools ~/nestc-sota/build/glow/bin \
 #     --upstream ~/nestc-sota \
 #     --out /tmp/bundle-resnet18
