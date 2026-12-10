@@ -123,10 +123,18 @@ def main():
     ap.add_argument("--topk", type=int, default=40); ap.add_argument("--temp", type=float, default=0.8)
     ap.add_argument("--seed", type=int, default=1234); ap.add_argument("--greedy", action="store_true")
     ap.add_argument("--tokenize"); ap.add_argument("--tokdir", default=os.path.join(HERE, "tokenizer"))
+    ap.add_argument("--stdin", action="store_true", help="문장을 표준입력에서 읽는다 (웹 폼·CI 에서 따옴표 문제 없이)")
     a = ap.parse_args()
     tok = Tok(a.tokdir)
     if a.tokenize is not None:
         print(" ".join(map(str, tok.encode(a.tokenize)))); return
+    if a.stdin:
+        a.prompt = sys.stdin.read().strip()
+        if not a.prompt:
+            print("입력 문장이 비어 있습니다."); return
+        ids = tok.encode(a.prompt)
+        if len(ids) > 32:
+            print("  [입력 %d토큰 중 마지막 32토큰만 봅니다]" % len(ids))
     if a.prompt:
         generate(tok, tok.encode(a.prompt), a); return
     print("문장을 입력하면 GPT-2 가 이어서 씁니다 (빈 줄이면 끝).")
