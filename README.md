@@ -40,6 +40,80 @@ GitHub (이 저장소)  ──job──▶  연구실 AIP 서버 (self-hosted �
 - **문서만 고칠 때는** 커밋 메시지에 `[skip ci]` 를 넣는다. `.md` 나 GPT-2 파일만 바뀐 푸시에는 ResNet 시험이 돌지 않는다.
 - **교수님 저장소(SOTA-PNU)에는 직접 PR 한다.** 이 포크에서 성과(정확도 유지 + 속도·처리량·메모리 개선)를 확인한 뒤에만 올린다.
 
+## ResNet 돌리는 법
+
+### 모델
+
+모델은 **ResNet-18, ResNet-50 두 개**다. 설정 파일은 코어 수별로 6개다.
+
+| 폴더 | 설정 파일 | CI 기본 실행 |
+|---|---|---|
+| `donghunyu/resnet/단일코어/18` | resnet18.conf | ✅ |
+| `donghunyu/resnet/단일코어/50` | resnet50.conf | ✅ |
+| `donghunyu/resnet/멀티코어/18` | resnet18-2core.conf | |
+| `donghunyu/resnet/멀티코어/18` | resnet18-4core.conf | ✅ |
+| `donghunyu/resnet/멀티코어/50` | resnet50-3core.conf | ✅ |
+| `donghunyu/resnet/멀티코어/50` | resnet50-4core.conf | |
+
+- **CI 대상 목록:** CI 가 돌리는 4개는 [`board-test.sh`](donghunyu/resnet/ci/board-test.sh) 위쪽의 `SINGLE_MODELS` / `MULTI_MODELS` 두 줄이 정한다. 이 줄을 고치면 2코어나 R50 4코어도 돌릴 수 있다.
+- **새 모델 추가:** 같은 모양으로 폴더와 `.conf` 를 만들고 위 목록에 넣는다.
+
+### 실행
+
+| 방법 | 언제 | 하는 일 |
+|---|---|---|
+| **버튼** | 코드 변경 없이 다시 돌릴 때 | [Actions → resnet-board → Run workflow](https://github.com/udonghun/nest-compiler/actions/workflows/resnet-board.yml) 에서 브랜치 `main` 그대로 Run workflow. 입력값은 없다. 휴대폰 GitHub 앱에서도 된다 |
+| **푸시** | 컴파일러나 스크립트를 고쳤을 때 | 이 저장소의 아무 브랜치에나 푸시하면 자동으로 돈다 |
+
+다만 아래 파일만 바뀐 푸시에는 돌지 않는다.
+- `donghunyu/gpt2/`
+- `.md` 문서
+- `donghunyu/resnet/docs/`
+- gpt2 카드 yml
+
+### 단계
+
+러너는 AIP 서버의 `sota-aip-fork` 이고, 카드가 [`donghunyu/resnet/ci/board-test.sh`](donghunyu/resnet/ci/board-test.sh) 를 단계마다 부른다.
+
+| 단계 | 어디서 | 내용 | 취소 |
+|---|---|---|---|
+| setup | 서버 | 보드 연결·CMA 확인 | 가능 |
+| compiler | 서버 | NEST-C 컴파일러 빌드 (같은 커밋이면 건너뜀) | 가능 |
+| runtime | 보드 | 보드 런타임 빌드 (같은 커밋이면 건너뜀) | 가능 |
+| single | 보드 VTA | 단일코어 R18·R50 | **금지** |
+| multi | 보드 VTA | 멀티코어 R18 4코어, R50 3코어 | **금지** |
+| summary | 서버 | 결과 표를 실행 페이지 Summary 에 출력 | 가능 |
+
+- **걸리는 시간:** 다시 빌드할 게 없으면 약 5분이다. 컴파일러를 새로 빌드하면 약 40분이다.
+- **결과 보는 곳:** 실행 페이지 맨 아래 **Summary** 에 나온다.
+- **동시 실행:** gpt2-board, gpt2-chat 과 같은 보드를 쓰므로 `zcu102-board` 줄에서 하나씩 돈다.
+
+기준값 (2026-12-11, run 48627950905):
+
+| 모델 | 결과 |
+|---|---|
+| ResNet-18 단일코어 | 91.4~91.9 ms/장, 확신도 0.478113 |
+| ResNet-50 단일코어 | 419.7~420.2 ms/장 |
+| ResNet-18 4코어 | 23.99 img/s |
+| ResNet-50 3코어 | 5.63 img/s |
+
+### SOTA-PNU/nest-compiler 에서 돌리려면
+
+- **현재 상태:** SOTA-PNU `main` 에는 `build.yml`(컴파일·단위 시험)만 있고 보드 시험 job 은 없다. 보드 러너 `sota-aip-zcu102`(라벨 `zcu102`)는 그 저장소에 등록되어 있다.
+
+**하는 순서**
+1. 다음 두 가지를 SOTA-PNU 쪽 브랜치에 넣는다.
+   - `.github/workflows/resnet-board.yml`
+   - `donghunyu/resnet/` 폴더 전체
+2. `resnet-board.yml` 의 `if: github.repository == 'udonghun/nest-compiler'` 줄을 `'SOTA-PNU/nest-compiler'` 로 바꾸거나 지운다. 지금은 이 포크에서만 돌게 막혀 있다.
+3. 브랜치를 **SOTA-PNU 저장소 안에** 푸시하고, 그 브랜치에서 `main` 으로 PR 을 연다. 포크에서 보낸 PR 에서는 보안 규칙 때문에 그쪽 self-hosted 러너가 돌지 않는다.
+
+**주의**
+- **보드 충돌:** `concurrency` 줄은 저장소마다 따로다. 포크와 SOTA-PNU 의 CI 가 같은 보드 한 대를 쓰므로 두 저장소에서 동시에 돌리지 않는다.
+- **폴더 이름:** `donghunyu/` 대신 다른 이름(예: `zcu102/`)을 쓰려면 경로 두 곳을 같이 바꾼다.
+  - `board-test.sh` 의 `R=` 줄
+  - yml 의 `bash donghunyu/...` 줄
+
 ## 폴더
 
 ```
