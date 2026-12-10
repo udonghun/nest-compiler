@@ -1,3 +1,45 @@
+# udonghun fork 자료 안내
+
+이 포크는 NEST-C 를 ZCU102 보드(VTA/EVTA)에서 시험하는 개인 작업 공간이다.
+아래 표에서 찾고, 원래 NEST-C 설명은 이 안내 아래에 그대로 있다.
+
+## 바로 쓰기
+
+| 하고 싶은 것 | 어디서 |
+|---|---|
+| **GPT-2 로 문장 이어 쓰기** (보드 VTA) | [Actions → gpt2-chat → Run workflow](https://github.com/udonghun/nest-compiler/actions/workflows/gpt2-chat.yml). 결과는 실행 페이지 Summary 에 나온다 |
+| GPT-2 를 보드에 다시 설치·시험 | [Actions → gpt2-board → Run workflow](https://github.com/udonghun/nest-compiler/actions/workflows/gpt2-board.yml) (브랜치 `nest-gpt2` 선택) |
+| 실행 기록 보기 | [Actions](https://github.com/udonghun/nest-compiler/actions) |
+
+## 문서
+
+| 주제 | 문서 | 위치 |
+|---|---|---|
+| **GPT-2 전체 정리** (결과, 사양, 왜 small 인가, 변형 규칙, 단계별 수치, 남은 문제) | [REPORT.md](https://github.com/udonghun/nest-compiler/blob/nest-gpt2/zcu102/gpt2/REPORT.md) | `nest-gpt2` 브랜치 |
+| GPT-2 파일 설명·사용법 | [README.md](https://github.com/udonghun/nest-compiler/blob/nest-gpt2/zcu102/gpt2/README.md) | `nest-gpt2` 브랜치 |
+| **GitHub Actions 설명** (workflow, 러너, 문장 폼, 주의할 것) | [ACTIONS.md](https://github.com/udonghun/nest-compiler/blob/nest-gpt2/zcu102/gpt2/ACTIONS.md) | `nest-gpt2` 브랜치 |
+| **보드 CI 결과서** (PDF) | [docs/zcu102-ci-report.pdf](docs/zcu102-ci-report.pdf) · [Word](docs/zcu102-ci-report.docx) | `main` |
+| 보드 CI 한눈에 보기 | [zcu102/CI.md](zcu102/CI.md) | `main` |
+| 보드 시험 운영·고장 복구 (CMA, SD 카드, 오프라인 fsck) | [zcu102/README.md](zcu102/README.md) | `main` |
+
+## 브랜치
+
+| 브랜치 | 내용 | 상태 |
+|---|---|---|
+| `main` | 원래 NEST-C + 보드 시험(`zcu102/`, `build.yml` test-board) + CI 문서 + 문장 폼 | 기본 |
+| **`nest-gpt2`** | GPT-2 on ZCU102 VTA (코드 `zcu102/gpt2/`, `gpt2-board.yml`) | **GPT-2 작업은 여기** |
+| `docs/ci-overview` | CI 문서 작업 브랜치 | `main` 에 합침 |
+| `gpt2-vta` | GPT-2 첫 실험 브랜치 | `nest-gpt2` 로 대체됨 |
+| `pr6-board-test` | SOTA-PNU PR #6(닫음)의 마지막 상태 보관 | 보관용 |
+| `ci/board-test` | 보드 시험 초기 버전 (11/06) | 옛것 |
+| `ci/github-actions`, `vtalib-mirror` | GitLab CI → GitHub Actions 이전 (10/29) | 옛것 |
+| `feature/add-repvgg`, `feature/repvgg-imagenet-accuracy`, `feature/add-ssd300` | 모델 추가 작업 (10/29~30) | 옛것 |
+| `mnist_square_2_test_250129` | 2025-02 시험 | 옛것 |
+
+휴대폰 GitHub 앱에서 다른 브랜치의 파일을 직접 볼 때는 저장소 화면의 **"분기 변경"** 에서 브랜치를 고른다. 위 표의 링크는 브랜치를 바꾸지 않아도 바로 열린다.
+
+---
+
 <!---![NEST-C Logo](docs/nestc/logo_nestc.png)-->
 <img src="./docs/nestc/logo_nestc.png" width="300">
 
