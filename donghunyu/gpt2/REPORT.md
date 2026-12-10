@@ -159,4 +159,4 @@ sudo python3 gpt2_chat.py "We wish you a merry" -n 30
 | `run_server.sh`, `compare.py`, `check_gen.py` | 서버 검증 |
 | `sim_smooth.py`, `sim_search.py`, `sim_float.py` | int8 시뮬레이션 (R8, 층별 탐색, float 층 고르기) |
 | `export_gpt2.py`, `check_onnx.py`, `make_layers.py` | 전체 모델 ONNX, 층 ONNX 생성 함수 |
-| `.github/workflows/gpt2-board.yml`, `gpt2-chat.yml` (저장소 최상위) | 보드 설치·시험, 문장 입력 폼 |
+| `ci/board.sh`, `ci/chat.sh` | CI 스크립트: 보드 설치·시험, 문장 입력 폼 (`.github/workflows/gpt2-board.yml`, `gpt2-chat.yml` 카드가 부른다) |

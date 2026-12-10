@@ -1,0 +1,53 @@
+name: resnet-board
+
+# ResNet 보드 시험 (ZCU102 VTA/EVTA). 실제 내용은 donghunyu/resnet/ci/board-test.sh 에 있다.
+# 이 파일은 언제·어디서 돌지와 단계 순서만 적는다 (GitHub 은 이 폴더의 파일만 workflow 로 읽는다).
+# 설명: donghunyu/resnet/README.md, donghunyu/resnet/CI.md
+on:
+  push:
+    branches: ["**"]
+    # GPT-2·문서만 바뀌면 돌지 않는다 (약 40분 걸린다)
+    paths-ignore: ["donghunyu/gpt2/**", "**/*.md", "donghunyu/resnet/docs/**", ".github/workflows/gpt2-*.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-board:
+    if: github.repository == 'udonghun/nest-compiler'
+    runs-on: [self-hosted, linux, X64, zcu102]
+    timeout-minutes: 240
+    # 보드는 한 대다. 보드 작업은 같은 줄(zcu102-board)에 서서 하나씩 돌고, 취소하지 않는다.
+    concurrency:
+      group: zcu102-board
+      cancel-in-progress: false
+    env:
+      SHA: ${{ github.sha }}
+      REPO_URL: https://github.com/${{ github.repository }}.git
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: donghunyu/resnet
+      - name: 보드 접속 준비
+        run: bash donghunyu/resnet/ci/board-test.sh setup
+      - name: 컴파일러 빌드 (서버)
+        run: bash donghunyu/resnet/ci/board-test.sh compiler
+      - name: 보드 런타임 빌드
+        timeout-minutes: 40
+        run: bash donghunyu/resnet/ci/board-test.sh runtime
+      # 이 단계부터 VTA 가 열린다. 취소하지 않는다.
+      - name: 코어 1개 (VTA)
+        run: bash donghunyu/resnet/ci/board-test.sh single
+      - name: 멀티 EVTA (VTA)
+        run: bash donghunyu/resnet/ci/board-test.sh multi
+      - name: 요약
+        if: always()
+        run: bash donghunyu/resnet/ci/board-test.sh summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resnet-board-logs-${{ github.run_id }}
+          path: logs/
+          retention-days: 14
+          if-no-files-found: ignore

@@ -1,7 +1,7 @@
 # GPT-2 small on ZCU102 VTA
 
 GPT-2 small(124M)을 NEST-C 로 컴파일해 ZCU102 보드 VTA 에서 돌리는 실험이다.
-코드는 udonghun fork `main` 의 `donghunyu/gpt2/` 에 있고, `.github/workflows/gpt2-board.yml` 이 돌린다.
+코드는 udonghun fork `main` 의 `donghunyu/gpt2/` 에 있다. CI 스크립트는 `ci/board.sh`(보드 설치·시험), `ci/chat.sh`(문장 폼)이고, `.github/workflows/gpt2-board.yml`, `gpt2-chat.yml` 은 이것을 부르는 카드다.
 
 **전체 정리(결과, 사양, 변형 규칙, 단계별 수치, 남은 문제)는 [REPORT.md](REPORT.md) 에 있다.**
 **GitHub Actions(문장 폼, 보드 CI) 사용 설명은 [ACTIONS.md](ACTIONS.md) 에 있다.**

@@ -2,6 +2,11 @@
 
 2026-12-02 기준. 단계별 자세한 설명과 운영 규칙은 [README.md](README.md) 를 본다.
 
+> **2026-12-11 이후 바뀐 점** (아래 본문은 12/02 기록)
+> - 보드 시험은 `build.yml` 의 `test-board` job 에서 떼어 `.github/workflows/resnet-board.yml` 카드 + `ci/board-test.sh` 로 옮겼다. `build.yml` 은 원래 NEST-C 것 그대로이고 이 포크에서는 꺼 두었다.
+> - 파일은 `donghunyu/resnet/` 아래로 옮겼다. 모델 설정은 `단일코어/{18,50}`, `멀티코어/{18,50}`.
+> - SOTA-PNU PR #6 은 닫았다(병합 안 함). 마지막 상태는 이 포크의 `pr6-board-test` 브랜치에 보관.
+
 최종 결과서: [docs/zcu102-ci-report.pdf](docs/zcu102-ci-report.pdf) (Word 원본 [docx](docs/zcu102-ci-report.docx), 2026-12-11).
 
 ## 1. CI 는 두 개, 설정 파일은 하나

@@ -2,22 +2,18 @@ name: build
 
 # GitLab CI(.gitlab-ci.yml)의 build / test 스테이지를 옮긴 것이다.
 # 고객 배포용이던 S3 관련 job(build_from_aws, build-publish,
-# build-autotune-publish, publish)과 openedge 는 옮기지 않았다.
-# 보드 job(test-board)은 보드에 닿는 연구실 서버의 러너(label zcu102)에서 돈다.
+# build-autotune-publish, publish)과 보드 job(test-board), openedge 는 옮기지 않았다.
+# 보드 테스트는 SOTA-PNU/nestc-zcu102 에서 한다.
 #
-# test-board 를 뺀 모든 job 은 이 저장소 전용 self-hosted 러너(compute-nestc)에서
+# 모든 job 은 이 저장소 전용 self-hosted 러너(compute-nestc)에서
 # ETRI 공식 SDK 이미지(onesai1/nest-compiler-sdk) 안에서 돈다.
 # GitHub 호스티드 러너는 쓰지 않는다.
 
-# [포크 udonghun/nest-compiler 전용] 포크에서는 브랜치를 푸시하면 바로 보드 시험을 돌린다.
-# 성과가 있는 커밋만 SOTA-PNU/nest-compiler 로 옮긴다. 이 커밋은 그쪽으로 옮기지 않는다.
 on:
   pull_request:
     branches: [main]
   push:
-    branches: ["**"]
-    # GPT-2·문서만 바뀌면 ResNet 보드 시험(약 40분)은 돌리지 않는다. GPT-2 는 gpt2-board.yml 이 맡는다.
-    paths-ignore: ["donghunyu/gpt2/**", "donghunyu/docs/**", "donghunyu/README.md", "**/*.md", ".github/workflows/gpt2-*.yml"]
+    branches: [main]
   workflow_dispatch:
     inputs:
       test_all:
@@ -30,10 +26,9 @@ permissions:
   contents: read
 
 # 같은 브랜치에 새 커밋이 오면 이전 실행은 의미가 없다. main 은 끝까지 돌린다.
-# 포크에서는 취소하지 않는다. test-board 가 VTA 추론 중에 취소되면 보드를 재부팅해야 한다.
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 defaults:
   run:
@@ -46,8 +41,7 @@ jobs:
   build:
     # public 레포 + self-hosted 러너: 포크에서 온 PR 은 이 머신에서 실행하지 않는다.
     # 본 레포 브랜치에서 연 PR(조직 멤버)은 정상 실행된다.
-    # 포크에는 compute-nestc(label nestc) 러너가 없으므로 원본 저장소에서만 돈다.
-    if: github.repository == 'SOTA-PNU/nest-compiler' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: ${{ matrix.name }}
     runs-on: [self-hosted, linux, X64, nestc]
     container:
@@ -173,196 +167,9 @@ jobs:
           rm -rf "$GITHUB_WORKSPACE/$BUILD"
           chown -R "$(stat -c %u:%g "$GITHUB_WORKSPACE/..")" "$GITHUB_WORKSPACE"
 
-  # GitLab: test-board
-  # build 가 통과한 커밋을 ZCU102 보드(VTA/EVTA)에서 실제로 돌린다.
-  #   - 이 커밋으로 model-compiler 와 보드 런타임(vta/vtalib) 빌드
-  #   - ResNet-18 / ResNet-50 코어 1개: cat_285 / dog_207 / zebra_340 정답 판정
-  #   - ResNet-18 4코어 / ResNet-50 3코어 multi-EVTA: 정답 + 커널 oops 0건 + 처리량
-  # 보드 FPGA 는 늘 4코어 EVTA 회로다(2026-11-30 부터 부팅 때 rc.local 이 올린다).
-  # 코어 1개 시험도 그 회로의 코어 0 과 4코어용 런타임(build_aarch64_multi)으로 돈다.
-  # 단일 VTA 회로에서 잰 기준값(ResNet-18 0.478113, 91.5 ms)과 결과가 같다.
-  #
-  # 보드는 연구실 서버(sota-AIP)에서만 닿는다. 그래서 이 job 은 그 서버의 러너
-  # (label zcu102)에서 컨테이너 없이 돈다. 보드는 한 대라 zcu102-board 로 한 번에 하나만 돈다.
-  # 서버에 준비해 둔 것:
-  #   ~/nestc-sota         이 저장소의 클론과 빌드 디렉터리. 커밋만 바꿔 증분 빌드한다(약 2분).
-  #   ~/.ssh/zcu102_key    보드 접속 키(보드 authorized_keys 에 등록)
-  #   leejaymin/nestc-ssh  ~/nestc-sota/build 를 빌드한 이미지. 번들 생성도 같은 이미지에서 한다.
-  # 보드에 준비해 둔 것: ~/nest-compiler-sota (build_aarch64_multi), /root/bitstream/vta4.bit
-  # 번들 생성·보드 실행 스크립트, 모델 설정, 패치는 이 저장소의 zcu102/ 에 있다(zcu102/README.md).
-  # 패치 중 컴파일러에 아직 들어가지 않은 넷을 매번 얹는다(patch_tiling, patch_transpose,
-  # patch_relu_rescale, patch_vta_max_xfer).
-  test-board:
-    needs: build
-    # public 레포 + self-hosted 러너: 포크에서 온 PR 은 이 머신에서 실행하지 않는다.
-    # 본 레포 브랜치에서 연 PR(조직 멤버)은 정상 실행된다.
-    # 포크에서는 build 가 건너뛰어지므로(skipped) 실패만 아니면 돈다.
-    if: ${{ !cancelled() && needs.build.result != 'failure' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: [self-hosted, linux, X64, zcu102]
-    timeout-minutes: 240
-    # VTA 추론 중에 취소하면 보드를 재부팅해야 한다. 보드 작업은 취소하지 않고 줄을 세운다.
-    concurrency:
-      group: zcu102-board
-      cancel-in-progress: false
-    env:
-      SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-      # 커밋은 이 workflow 가 도는 저장소(포크면 포크)에서 받는다.
-      REPO_URL: https://github.com/${{ github.repository }}.git
-      BOARD_SRC: /home/xilinx/nest-compiler-sota
-      DOCKER_IMAGE: leejaymin/nestc-ssh:latest
-      TOOLS_IN_CONTAINER: /src/build/glow/bin
-      # donghunyu/resnet/ 아래 설정 파일 경로(.conf 뺀 것). 결과 이름은 끝 부분(resnet18 등)을 쓴다.
-      SINGLE_MODELS: "단일코어/18/resnet18 단일코어/50/resnet50"
-      MULTI_MODELS: "멀티코어/18/resnet18-4core 멀티코어/50/resnet50-3core"
-
-    steps:
-      # 컴파일러 소스는 서버의 ~/nestc-sota 에서 증분 빌드하므로, 여기서는 zcu102/ 만 받는다.
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: donghunyu/resnet
-
-      # ~/.ssh/config 는 건드리지 않고 이 job 전용 설정 파일을 쓴다.
-      - name: 보드 접속 준비
-        run: |
-          set -eu
-          cat > "$RUNNER_TEMP/board.conf" <<EOF
-          Host board
-            HostName 192.168.1.40
-            Port 22
-            User xilinx
-            IdentityFile $HOME/.ssh/zcu102_key
-            IdentitiesOnly yes
-            ServerAliveInterval 15
-            ServerAliveCountMax 4
-            StrictHostKeyChecking accept-new
-          EOF
-          cat > "$RUNNER_TEMP/board.sh" <<EOF
-          ssh() { command ssh -F "$RUNNER_TEMP/board.conf" "\$@"; }
-          scp() { command scp -F "$RUNNER_TEMP/board.conf" "\$@"; }
-          EOF
-          . "$RUNNER_TEMP/board.sh"
-          mkdir -p logs
-          ssh board 'uname -m; grep CmaFree /proc/meminfo'
-
-      - name: 컴파일러 빌드
-        run: |
-          set -euo pipefail
-          UP=$HOME/nestc-sota
-          echo "UP=$UP" >> "$GITHUB_ENV"
-          cd "$UP"
-          git fetch -q --no-recurse-submodules "$REPO_URL" "$SHA"
-          git checkout -q -f --detach "$SHA"
-          git clean -fdq -e build
-          git submodule sync -q
-          git submodule update -q --init --force
-          echo "VTALIB_SHA=$(git -C vta/vtalib rev-parse HEAD)" >> "$GITHUB_ENV"
-          echo "nest-compiler $(git log --oneline -1)"
-          echo "vta_lib       $(git -C vta/vtalib log --oneline -1)"
-          python3 "$GITHUB_WORKSPACE/donghunyu/resnet/ci/patch_tiling.py" "$UP"
-          docker run --rm -v "$UP":/root/nestc -w /root/nestc/build "$DOCKER_IMAGE" \
-            bash -c "ninja model-compiler image-classifier 2>&1 | tail -20"
-
-      # build_* 디렉터리는 추적되지 않는 파일이라 checkout -f 가 지우지 않는다.
-      - name: 보드 런타임 빌드
-        timeout-minutes: 40
-        run: |
-          set -euo pipefail
-          . "$RUNNER_TEMP/board.sh"
-          cd donghunyu/resnet
-          scp ci/patch_transpose.py ci/patch_relu_rescale.py ci/patch_vta_max_xfer.py board:/home/xilinx/
-          ssh board "set -euo pipefail
-            cd $BOARD_SRC
-            for t in 1 2 3 4 5; do git fetch -q --no-recurse-submodules $REPO_URL $SHA && break; sleep 30; done
-            git checkout -q -f --detach $SHA
-            git submodule sync -q vta/vtalib
-            git submodule update -q --force vta/vtalib
-            test \"\$(git -C vta/vtalib rev-parse HEAD)\" = $VTALIB_SHA
-            python3 /home/xilinx/patch_transpose.py $BOARD_SRC/vta/vtalib/lib/Bundle/CPUBundle_aarch64.cpp
-            python3 /home/xilinx/patch_relu_rescale.py $BOARD_SRC
-            python3 /home/xilinx/patch_vta_max_xfer.py $BOARD_SRC
-            echo \"--- build_aarch64_multi vtalib ---\"
-            make -C $BOARD_SRC/build_aarch64_multi/vta/vtalib -j2 2>&1 | tail -4
-            " 2>&1 | tee $GITHUB_WORKSPACE/logs/board-build.log
-
-      # 이 단계부터 VTA 가 열린다.
-      # 회로는 부팅 때 이미 4코어다. 누가 손으로 바꿔 두었을 수 있으니 한 번 더 올린다.
-      - name: 코어 1개
-        run: |
-          set -eu
-          . "$RUNNER_TEMP/board.sh"
-          cd donghunyu/resnet
-          scp scripts/board-build-run.sh scripts/board-bitstream.sh scripts/board-multi-run.sh \
-            scripts/board-setup-multi.sh board:/home/xilinx/
-          ssh board "chmod +x /home/xilinx/board-*.sh; /home/xilinx/board-bitstream.sh multi"
-          : > $GITHUB_WORKSPACE/logs/summary.md
-          FAIL=0
-          for m in $SINGLE_MODELS; do
-            n=$(basename "$m"); OUT="$PWD/bundle-out/$n"; BB="/home/xilinx/bundles/nc-$n"
-            rm -rf "$OUT"; mkdir -p "$OUT"
-            {
-              docker run --rm --user "$(id -u):$(id -g)" \
-                -v "$UP":/src -v "$PWD":/work -w /work "$DOCKER_IMAGE" \
-                bash scripts/gen-bundle.sh --conf "$m.conf" \
-                  --tools "$TOOLS_IN_CONTAINER" --upstream /src --out "/work/bundle-out/$n"
-              ssh board "rm -rf $BB; mkdir -p $BB"
-              scp "$OUT"/*.cpp "$OUT"/*.h "$OUT"/*.bin "$OUT"/bundle.conf board:"$BB/"
-              ssh board "set -eu; export PATH=\$HOME/bin:\$PATH
-                /home/xilinx/board-build-run.sh --bundle $BB --src $BOARD_SRC --build $BOARD_SRC/build_aarch64_multi"
-            } 2>&1 | tee "$GITHUB_WORKSPACE/logs/$n.log" || true
-            if grep -q '^== 전부 통과' "$GITHUB_WORKSPACE/logs/$n.log"; then V=통과; else V=실패; FAIL=1; fi
-            { echo "#### $n — $V"; echo '```'
-              grep -E '^\s+(OK|FAIL) ' "$GITHUB_WORKSPACE/logs/$n.log" || echo "(결과 줄 없음)"
-              echo '```'; } >> $GITHUB_WORKSPACE/logs/summary.md
-          done
-          echo "FAIL=$FAIL" >> "$GITHUB_ENV"
-
-      - name: multi-EVTA
-        run: |
-          set -eu
-          . "$RUNNER_TEMP/board.sh"
-          cd donghunyu/resnet
-          for m in $MULTI_MODELS; do
-            n=$(basename "$m"); OUT="$PWD/multi-out/$n"; BB="/home/xilinx/bundles/nc-multi-$n"
-            rm -rf "$OUT"; mkdir -p "$OUT"
-            {
-              docker run --rm --user "$(id -u):$(id -g)" \
-                -v "$UP":/src -v "$PWD":/work -w /work "$DOCKER_IMAGE" \
-                bash scripts/gen-bundle.sh --conf "$m.conf" \
-                  --tools "$TOOLS_IN_CONTAINER" --upstream /src --out "/work/multi-out/$n"
-              ssh board "rm -rf $BB; mkdir -p $BB"
-              scp "$OUT"/*.cpp "$OUT"/*.h "$OUT"/*.bin "$OUT"/bundle.conf board:"$BB/"
-              ssh board "set -eu; export PATH=\$HOME/bin:\$PATH
-                /home/xilinx/board-multi-run.sh --bundle $BB --src $BOARD_SRC --build $BOARD_SRC/build_aarch64_multi"
-            } 2>&1 | tee "$GITHUB_WORKSPACE/logs/multi-$n.log" || true
-            if grep -q '^== 전부 통과' "$GITHUB_WORKSPACE/logs/multi-$n.log"; then V=통과; else V=실패; echo "FAIL=1" >> "$GITHUB_ENV"; fi
-            { echo "#### $n — $V"; echo '```'
-              grep -E '^   (총|장당|처리량|사용량|실행 중)|fpga_buff_|Check failed|^== (중단|실패)' \
-                "$GITHUB_WORKSPACE/logs/multi-$n.log" || echo "(측정값 없음)"
-              echo '```'; } >> $GITHUB_WORKSPACE/logs/summary.md
-          done
-
-      - name: 요약
-        if: always()
-        run: |
-          {
-            echo '### test-board (ZCU102)'
-            echo "- 커밋: \`$SHA\`, vta_lib: \`${VTALIB_SHA:-?}\`"
-            echo ""
-            cat logs/summary.md 2>/dev/null || echo '(요약 없음 — 실행 전에 멈췄다)'
-          } >> "$GITHUB_STEP_SUMMARY"
-          [ "${FAIL:-1}" = 0 ]
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: test-board-logs-${{ github.run_id }}
-          path: logs/
-          retention-days: 14
-          if-no-files-found: ignore
-
   # GitLab: test-all (manual, allow_failure)
   test-all:
-    if: github.repository == 'SOTA-PNU/nest-compiler' && github.event_name == 'workflow_dispatch' && inputs.test_all
+    if: github.event_name == 'workflow_dispatch' && inputs.test_all
     runs-on: [self-hosted, linux, X64, nestc]
     container:
       image: onesai1/nest-compiler-sdk:1.0.0

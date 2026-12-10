@@ -3,8 +3,8 @@ name: gpt2-chat
 # GPT-2 문장 이어 쓰기 (ZCU102 보드 VTA). Actions 탭 → gpt2-chat → Run workflow 에서
 # 문장을 넣고 실행하면, 결과 문장이 이 실행의 Summary 와 로그에 나온다. 휴대폰 GitHub 앱에서도 된다.
 #
+# 실제 내용은 donghunyu/gpt2/ci/chat.sh 에 있다. 이 파일은 입력 칸, 언제·어디서 돌지, 단계 순서만 적는다.
 # 보드의 ~/gpt2-vta 에 gpt2-board 가 빌드해 둔 모델을 그대로 쓴다. 컴파일은 하지 않는다.
-# 토크나이저·실행 스크립트(donghunyu/gpt2/gpt2_chat.py)는 main 의 최신 것을 매번 보드로 보낸다.
 # 생성 수는 최대 200토큰(토큰당 약 0.8초). 모델은 최근 32토큰만 보고 다음 단어를 고른다.
 on:
   workflow_dispatch:
@@ -41,12 +41,11 @@ jobs:
     if: github.repository == 'udonghun/nest-compiler'
     runs-on: [self-hosted, linux, X64, zcu102]
     timeout-minutes: 15
-    # 보드는 한 대다. 보드 job 들과 같은 그룹으로 줄을 세우고, VTA 실행 중에는 취소하지 않는다.
+    # 보드는 한 대다. 보드 작업은 같은 줄(zcu102-board)에 서서 하나씩 돌고, 취소하지 않는다.
     concurrency:
       group: zcu102-board
       cancel-in-progress: false
     env:
-      BOARD_DIR: /home/xilinx/gpt2-vta
       PROMPT: ${{ inputs.prompt }}
       TOKENS: ${{ inputs.tokens }}
       MODE: ${{ inputs.mode }}
@@ -56,55 +55,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: donghunyu/gpt2
-
       - name: 입력 확인
-        run: |
-          set -eu
-          [[ "$TOKENS" =~ ^[0-9]+$ ]] && [ "$TOKENS" -ge 1 ] && [ "$TOKENS" -le 200 ] || { echo "::error::토큰 수는 1~200"; exit 1; }
-          [[ "$TEMP" =~ ^[0-9]*\.?[0-9]+$ ]] || { echo "::error::온도는 숫자 (예: 0.8)"; exit 1; }
-          awk -v t="$TEMP" 'BEGIN{exit !(t >= 0.1 && t <= 2.0)}' || { echo "::error::온도는 0.1~2.0"; exit 1; }
-          [[ "$SEED" =~ ^[0-9]+$ ]] || { echo "::error::시드는 0 이상의 정수"; exit 1; }
-          [ "${#PROMPT}" -le 1000 ] || { echo "::error::문장이 너무 깁니다 (1000자 이하)"; exit 1; }
-          echo "문장: $PROMPT"; echo "토큰 $TOKENS, $MODE, 온도 $TEMP, 시드 $SEED"
-
+        run: bash donghunyu/gpt2/ci/chat.sh check
       - name: 보드 접속 준비
-        run: |
-          set -eu
-          cat > "$RUNNER_TEMP/board.conf" <<EOF
-          Host board
-            HostName 192.168.1.40
-            Port 22
-            User xilinx
-            IdentityFile $HOME/.ssh/zcu102_key
-            IdentitiesOnly yes
-            ServerAliveInterval 15
-            ServerAliveCountMax 4
-            StrictHostKeyChecking accept-new
-          EOF
-          ssh -F "$RUNNER_TEMP/board.conf" board "test -x $BOARD_DIR/gpt2_run" || {
-            echo "::error::보드에 모델이 없습니다. 먼저 Actions → gpt2-board → Run workflow 를 한 번 돌리세요."; exit 1; }
-          scp -F "$RUNNER_TEMP/board.conf" donghunyu/gpt2/gpt2_chat.py board:$BOARD_DIR/
-          ssh -F "$RUNNER_TEMP/board.conf" board "sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
-            c=\$(awk '/^CmaFree/{print \$2}' /proc/meminfo); echo \"CMA 여유 \$c kB\"
-            [ \"\$c\" -ge 150000 ] || { echo 'CMA 가 모자랍니다 (보드 재부팅 필요)'; exit 1; }"
-
+        run: bash donghunyu/gpt2/ci/chat.sh setup
       # 이 단계부터 VTA 가 열린다. 취소하지 않는다.
       - name: 문장 이어 쓰기 (보드 VTA)
-        run: |
-          set -uo pipefail
-          ARGS="-n $TOKENS --temp $TEMP --seed $SEED"
-          case "$MODE" in greedy*) ARGS="$ARGS --greedy" ;; esac
-          printf '%s' "$PROMPT" | ssh -F "$RUNNER_TEMP/board.conf" board \
-            "cd $BOARD_DIR && sudo OMP_NUM_THREADS=4 python3 gpt2_chat.py --stdin $ARGS" | tee out.txt
-          {
-            echo "### GPT-2 문장 이어 쓰기 (ZCU102 VTA)"
-            echo "- 입력: \`$PROMPT\`"
-            echo "- 토큰 $TOKENS, $MODE, 온도 $TEMP, 시드 $SEED"
-            echo ''
-            echo '```text'
-            grep -v '^  \[' out.txt
-            echo '```'
-            echo ''
-            grep '^  \[' out.txt | sed 's/^  /- /'
-          } >> "$GITHUB_STEP_SUMMARY"
-          grep -q '생성 [0-9]* 토큰' out.txt
+        run: bash donghunyu/gpt2/ci/chat.sh run

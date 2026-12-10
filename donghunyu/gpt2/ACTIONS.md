@@ -6,7 +6,7 @@ GitHub Actions 는 **"GitHub 에 무슨 일이 생기면, 정해 둔 컴퓨터�
 
 | 용어 | 뜻 | 이 저장소에서 |
 |---|---|---|
-| **workflow** | "언제, 어디서, 무엇을" 적은 설명서. `.github/workflows/*.yml` 파일 하나가 workflow 하나 | `gpt2-chat.yml`, `gpt2-board.yml`, `build.yml` |
+| **workflow** | "언제, 어디서, 무엇을" 적은 설명서. `.github/workflows/*.yml` 파일 하나가 workflow 하나 | `gpt2-chat.yml`, `gpt2-board.yml`, `resnet-board.yml` |
 | **트리거** (`on:`) | 언제 실행할지 | 푸시할 때, PR 열 때, **버튼 눌렀을 때**(`workflow_dispatch`) |
 | **러너** (runner) | 실제로 명령을 실행하는 컴퓨터 | 연구실 **AIP 서버**에 설치한 러너 `sota-aip-fork` (label `zcu102`) |
 | **step** | 실행할 명령 하나하나 | "보드 접속" → "모델 실행" → "결과 기록" |
@@ -36,13 +36,23 @@ GitHub Actions 는 **"GitHub 에 무슨 일이 생기면, 정해 둔 컴퓨터�
 
 | workflow | 언제 도나 | 하는 일 | 걸리는 시간 |
 |---|---|---|---|
-| **build** (`build.yml`) | 브랜치에 푸시할 때 (GPT-2·문서만 바뀌면 안 돎) | ResNet-18/50 보드 시험 (`test-board`, 스크립트는 `donghunyu/resnet/`) | 약 40분 |
-| **gpt2-board** (`gpt2-board.yml`) | `main` 의 `donghunyu/gpt2/` 코드가 바뀔 때, 또는 수동 | GPT-2 컴파일 → 보드에 설치(`~/gpt2-vta`) → 정확도 120창 → 데모 | 약 8분 |
-| **gpt2-chat** (`gpt2-chat.yml`) | **버튼을 누를 때만** | 이미 설치된 GPT-2 로 문장 이어 쓰기 | 30초 + 토큰당 0.8초 |
+| **resnet-board** (`resnet-board.yml`) | 브랜치에 푸시할 때 (GPT-2·문서만 바뀌면 안 돎), 또는 수동 | ResNet-18/50 보드 시험 (`donghunyu/resnet/ci/board-test.sh`) | 약 40분 |
+| **gpt2-board** (`gpt2-board.yml`) | `main` 의 `donghunyu/gpt2/` 코드가 바뀔 때, 또는 수동 | GPT-2 컴파일 → 보드에 설치(`~/gpt2-vta`) → 정확도 120창 → 데모 (`donghunyu/gpt2/ci/board.sh`) | 약 8분 |
+| **gpt2-chat** (`gpt2-chat.yml`) | **버튼을 누를 때만** | 이미 설치된 GPT-2 로 문장 이어 쓰기 (`donghunyu/gpt2/ci/chat.sh`) | 30초 + 토큰당 0.8초 |
+| build (`build.yml`) | 꺼 둠 | 원래 NEST-C 의 단위 테스트. SOTA-PNU 빌드 서버 전용이라 이 포크에서는 Actions 설정에서 껐다 | - |
 
 - **gpt2-board 가 모델을 보드에 만들어 두고**, gpt2-chat 은 그것을 꺼내 쓰기만 한다.
-- `donghunyu/gpt2/` 나 문서(.md)만 바뀐 푸시에는 ResNet 시험(build)이 돌지 않는다(`build.yml` 의 `paths-ignore`).
+- `donghunyu/gpt2/` 나 문서(.md)만 바뀐 푸시에는 ResNet 시험이 돌지 않는다(`resnet-board.yml` 의 `paths-ignore`).
 - "Run workflow" 버튼은 **기본 브랜치(`main`)에 있는 workflow** 에만 생긴다. 세 workflow 모두 `main` 에 있다.
+
+**workflow 는 "접수 카드"만 둔다.** GitHub 은 `.github/workflows/` 의 파일만 workflow 로 읽는다. 그래서 그 파일에는 언제·어디서 돌지와 단계 순서만 적고, 실제 작업은 각 폴더의 `ci/` 스크립트가 한다.
+
+| 카드 (`.github/workflows/`) | 실제 작업 | 하는 일 |
+|---|---|---|
+| `resnet-board.yml` | `donghunyu/resnet/ci/board-test.sh` | ResNet 보드 시험 |
+| `gpt2-board.yml` | `donghunyu/gpt2/ci/board.sh` | GPT-2 보드 설치·시험 |
+| `gpt2-chat.yml` | `donghunyu/gpt2/ci/chat.sh` | GPT-2 문장 이어 쓰기 폼 |
+| `build.yml` | (원래 NEST-C 것, 고치지 않음) | SOTA-PNU 빌드 서버용 단위 테스트. 이 포크에는 그 러너가 없어 Actions 설정에서 꺼 두었다 |
 
 ## 4. 화면에서 보는 법
 

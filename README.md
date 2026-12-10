@@ -4,7 +4,7 @@
 NEST-C 로 만든 모델을 **ZCU102 보드의 VTA/EVTA NPU 에서 실제로 돌려 보고**, 그 과정을 GitHub Actions 로 자동화했다.
 
 - **원래 코드:** NEST-C 원래 코드는 바꾸지 않았다.
-- **내가 만든 것:** 전부 [`donghunyu/`](donghunyu/README.md) 폴더와 workflow 3개(`.github/workflows/`)에 있다.
+- **내가 만든 것:** 전부 [`donghunyu/`](donghunyu/README.md) 폴더에 있다. `.github/workflows/` 에는 그 폴더의 스크립트를 부르는 짧은 "접수 카드" 3개만 있다.
 - **NEST-C 설명:** 이 설명서 아래에 원래 NEST-C README 가 그대로 이어진다.
 
 ## 무엇을 했나
@@ -31,7 +31,7 @@ GitHub (이 저장소)  ──job──▶  연구실 AIP 서버 (self-hosted �
 | 하고 싶은 것 | 방법 |
 |---|---|
 | **GPT-2 로 문장 이어 쓰기** | [Actions → gpt2-chat → Run workflow](https://github.com/udonghun/nest-compiler/actions/workflows/gpt2-chat.yml) 에서 영어 문장과 토큰 수(최대 200)를 넣는다. 결과는 실행 페이지 Summary 에 나온다. 휴대폰 GitHub 앱에서도 된다 |
-| 컴파일러를 고쳐 ResNet 으로 시험 | 이 저장소에 브랜치를 푸시하면 `build` 의 test-board 가 보드에서 돈다 (약 40분). 직접 돌리려면 [Actions → build → Run workflow](https://github.com/udonghun/nest-compiler/actions/workflows/build.yml) |
+| 컴파일러를 고쳐 ResNet 으로 시험 | 이 저장소에 브랜치를 푸시하면 `resnet-board` 가 보드에서 돈다 (약 40분). 직접 돌리려면 [Actions → resnet-board → Run workflow](https://github.com/udonghun/nest-compiler/actions/workflows/resnet-board.yml) |
 | GPT-2 를 고쳐 시험 | `donghunyu/gpt2/` 를 고쳐 `main` 에 푸시하면 `gpt2-board` 가 돈다 (약 8분). 직접 돌리려면 [Actions → gpt2-board → Run workflow](https://github.com/udonghun/nest-compiler/actions/workflows/gpt2-board.yml) |
 | 실행 기록 | [Actions](https://github.com/udonghun/nest-compiler/actions) |
 
@@ -45,7 +45,7 @@ GitHub (이 저장소)  ──job──▶  연구실 AIP 서버 (self-hosted �
 ```
 donghunyu/
 ├── README.md     자료 안내 (문서 목록, 브랜치 설명, GitHub 밖의 작업 폴더)
-├── gpt2/         GPT-2 코드와 문서
+├── gpt2/         GPT-2 코드와 문서 (ci/ 에 CI 스크립트)
 │   ├── REPORT.md    전체 정리: 결과, 사양, 왜 small 인가, 변형 규칙 R1~R9, 단계별 수치, 남은 문제
 │   ├── ACTIONS.md   GitHub Actions 설명 (workflow, 러너, 문장 폼, 주의할 것)
 │   └── README.md    파일 설명과 사용법
@@ -53,14 +53,15 @@ donghunyu/
     ├── README.md    운영·고장 복구 (CMA, SD 카드, 오프라인 fsck)
     ├── CI.md        CI 한눈에 보기
     ├── docs/        보드 CI 결과서 (PDF, Word)
-    ├── scripts/, ci/   번들 생성·보드 실행 스크립트, 컴파일러 패치 (18·50 공통)
+    ├── scripts/, ci/   번들 생성·보드 실행 스크립트, 컴파일러 패치, CI 스크립트 (18·50 공통)
     ├── 단일코어/18, 단일코어/50      모델 설정
     └── 멀티코어/18, 멀티코어/50      모델 설정 (18: 2·4코어, 50: 3·4코어)
 
-.github/workflows/
-├── build.yml        원래 NEST-C CI + ResNet 보드 시험(test-board)
-├── gpt2-board.yml   GPT-2 보드 설치·정확도 시험·데모
-└── gpt2-chat.yml    GPT-2 문장 이어 쓰기 입력 폼
+.github/workflows/   접수 카드만 (GitHub 은 이 폴더만 읽는다). 실제 작업은 위 폴더의 ci/ 스크립트
+├── resnet-board.yml → donghunyu/resnet/ci/board-test.sh   ResNet 보드 시험
+├── gpt2-board.yml   → donghunyu/gpt2/ci/board.sh          GPT-2 보드 설치·정확도 시험·데모
+├── gpt2-chat.yml    → donghunyu/gpt2/ci/chat.sh           GPT-2 문장 이어 쓰기 입력 폼
+└── build.yml          원래 NEST-C 것 그대로 (이 포크에서는 꺼 둠)
 ```
 
 **먼저 볼 문서:** [GPT-2 전체 정리](donghunyu/gpt2/REPORT.md) · [보드 CI 결과서](donghunyu/resnet/docs/zcu102-ci-report.pdf) · [GitHub Actions 설명](donghunyu/gpt2/ACTIONS.md)

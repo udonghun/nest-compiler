@@ -1,6 +1,7 @@
-# ZCU102 보드 시험 (test-board)
+# ZCU102 보드 시험 (ResNet)
 
-`.github/workflows/build.yml` 의 `test-board` job 이 이 폴더를 쓴다. 커밋 하나를
+`.github/workflows/resnet-board.yml` 카드가 이 폴더의 `ci/board-test.sh` 를 단계마다 부른다
+(2026-12-11 까지는 `build.yml` 의 `test-board` job 이었다). 커밋 하나를
 연구실 서버에서 컴파일하고, ZCU102 보드의 VTA(FPGA NPU)에서 ResNet-18/50 을 실제로
 돌려 정답·시간·처리량·CMA 를 잰다. 공식·포크 CI 전체 구성을 한 장으로 본 것은 [CI.md](CI.md).
 
@@ -25,7 +26,7 @@
 
 - 들어오는 포트를 열 필요가 없다. 러너가 GitHub 에 먼저 붙는다.
 - GitHub 클라우드 러너는 교내망 안의 보드에 닿지 않는다. 그래서 self-hosted 다.
-- 두 주소는 공유기 DHCP 가 준 값이다. 바뀌면 `build.yml` 의 `HostName` 을 고친다.
+- 두 주소는 공유기 DHCP 가 준 값이다. 바뀌면 `ci/board-test.sh` 의 `HostName` 을 고친다 (GPT-2 는 `../gpt2/ci/*.sh`).
 - 바깥에서 서버·보드로 들어오는 경로(포트포워딩)는 공개 저장소라 여기 적지 않는다.
 
 ### 서버에 준비된 것 (계정 `ehdgns`)

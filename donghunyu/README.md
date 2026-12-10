@@ -1,18 +1,18 @@
 # donghunyu: 동훈이 만든 자료
 
 NEST-C 를 ZCU102 보드(VTA/EVTA)에서 시험하며 만든 것을 이 폴더에 모았다.
-NEST-C 원래 코드는 건드리지 않았다. 이 폴더 밖에 있는 것은 GitHub 규칙상 위치가 정해진 workflow 3개뿐이다.
+NEST-C 원래 코드는 건드리지 않았다. 이 폴더 밖에 있는 것은 GitHub 규칙상 위치가 정해진 workflow "접수 카드" 3개뿐이고, 카드는 이 폴더의 `ci/` 스크립트를 부르기만 한다.
 
 ```
 donghunyu/
 ├── README.md        이 안내
-├── gpt2/            GPT-2 small on ZCU102 VTA (코드, 정리 문서, Actions 설명)
+├── gpt2/            GPT-2 small on ZCU102 VTA (코드, 정리 문서, Actions 설명, ci/ 에 CI 스크립트)
 └── resnet/          ResNet 보드 시험 CI
     ├── README.md    운영·고장 복구 (CMA, SD 카드, 오프라인 fsck)
     ├── CI.md        CI 한눈에 보기
     ├── docs/        보드 CI 결과서 (PDF, Word)
     ├── scripts/     번들 생성, 보드 빌드·실행 (18·50 공통)
-    ├── ci/          컴파일러 패치, 층별 덤프 도구 (18·50 공통)
+    ├── ci/          board-test.sh(CI 스크립트), 컴파일러 패치, 층별 덤프 도구 (18·50 공통)
     ├── 단일코어/
     │   ├── 18/      resnet18.conf
     │   └── 50/      resnet50.conf
@@ -20,10 +20,11 @@ donghunyu/
         ├── 18/      resnet18-2core.conf, resnet18-4core.conf
         └── 50/      resnet50-3core.conf, resnet50-4core.conf
 
-.github/workflows/  (저장소 최상위, 옮길 수 없음)
-├── build.yml        원래 NEST-C CI + ResNet 보드 시험(test-board) 추가
-├── gpt2-board.yml   GPT-2 보드 설치·정확도 시험·데모
-└── gpt2-chat.yml    GPT-2 문장 이어 쓰기 입력 폼
+.github/workflows/  (저장소 최상위, 옮길 수 없음. 접수 카드만)
+├── resnet-board.yml → resnet/ci/board-test.sh   ResNet 보드 시험
+├── gpt2-board.yml   → gpt2/ci/board.sh          GPT-2 보드 설치·정확도 시험·데모
+├── gpt2-chat.yml    → gpt2/ci/chat.sh           GPT-2 문장 이어 쓰기 입력 폼
+└── build.yml          원래 NEST-C 것 그대로 (이 포크에서는 꺼 둠)
 ```
 
 ## 바로 쓰기
@@ -32,7 +33,7 @@ donghunyu/
 |---|---|
 | **GPT-2 로 문장 이어 쓰기** (보드 VTA) | [Actions → gpt2-chat → Run workflow](https://github.com/udonghun/nest-compiler/actions/workflows/gpt2-chat.yml). 결과는 실행 페이지 Summary 에 나온다 |
 | GPT-2 를 보드에 다시 설치·시험 | [Actions → gpt2-board → Run workflow](https://github.com/udonghun/nest-compiler/actions/workflows/gpt2-board.yml) |
-| ResNet 보드 시험 | [Actions → build](https://github.com/udonghun/nest-compiler/actions/workflows/build.yml) (코드 푸시 때 자동) |
+| ResNet 보드 시험 | [Actions → resnet-board](https://github.com/udonghun/nest-compiler/actions/workflows/resnet-board.yml) (코드 푸시 때 자동, 버튼으로도) |
 | 실행 기록 보기 | [Actions](https://github.com/udonghun/nest-compiler/actions) |
 
 ## 문서
@@ -51,7 +52,7 @@ donghunyu/
 
 | 브랜치 | 내용 | 상태 |
 |---|---|---|
-| `main` | 원래 NEST-C + `donghunyu/` + workflow 3개 | **기본, 여기만 보면 된다** |
+| `main` | 원래 NEST-C + `donghunyu/` + workflow 카드 3개 | **기본, 여기만 보면 된다** |
 | `nest-gpt2`, `gpt2-vta` | GPT-2 작업하던 브랜치 | `main` 의 `donghunyu/gpt2/` 로 합침 |
 | `docs/ci-overview` | CI 문서 작업 브랜치 | `main` 에 합침 |
 | `pr6-board-test` | SOTA-PNU PR #6(닫음)의 마지막 상태 보관 | 보관용 |
