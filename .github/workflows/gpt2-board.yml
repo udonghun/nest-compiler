@@ -15,6 +15,10 @@ on:
         type: choice
         options: ["gpt2", "gpt2-medium"]
         default: "gpt2"
+      min_tile:
+        description: "실험: VTA 런타임 최소 출력 타일(원래 7). 값을 주면 그 런타임으로도 돌려 대조한다"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -31,6 +35,7 @@ jobs:
     env:
       # push 로 돌 때는 small. medium 은 Run workflow 에서 고른다.
       GPT2_MODEL: ${{ inputs.model || 'gpt2' }}
+      MIN_TILE: ${{ inputs.min_tile || '' }}
     steps:
       - uses: actions/checkout@v4
         with:

@@ -13,12 +13,13 @@
 # 실행 중에 중단하지 않는다. VTA 가 열린 채 죽으면 CMA 가 반납되지 않아 재부팅해야 한다.
 set -euo pipefail
 
-DIR=; SRC=; BUILD=; RES=160; CMA_MIN=150000
+DIR=; SRC=; BUILD=; RES=160; CMA_MIN=150000; MINT=
 while [ $# -gt 0 ]; do
   case "$1" in
     --dir) DIR=$2; shift 2 ;; --src) SRC=$2; shift 2 ;; --build) BUILD=$2; shift 2 ;;
     --resident) RES=$2; shift 2 ;;   # VTA 가중치 CMA 상주 한도(MB). 넘는 층은 실행할 때마다 올렸다 내린다
     --cma-min) CMA_MIN=$2; shift 2 ;;  # 실행 전 CmaFree 최소값(kB)
+    --min-tile) MINT=$2; shift 2 ;;    # 실험: VTA 런타임의 최소 출력 타일(원래 7)을 바꾼 실행기도 만들어 대조
     *) echo "모르는 인자: $1" >&2; exit 2 ;;
   esac
 done
@@ -50,9 +51,31 @@ build() {
     /usr/lib/llvm-8.0/lib/libLLVMSupport.a -lz -lrt -ldl -ltinfo -lm \
     /usr/lib/llvm-8.0/lib/libLLVMDemangle.a -lpthread -lglog -lgflags -lpthread -lgomp -lcma
 }
+# relink <번들 폴더> <실행기 이름> <새 이름> <libVTABundle.a>: 같은 오브젝트를 다른 VTA 런타임과 다시 링크한다
+relink() {
+  local LD=$1 EXE=$2 OUT=$3 LB=$4
+  c++ "${CXXFLAGS[@]}" -fopenmp glue/$EXE.o $LD/*/*.o -o $OUT     "$LB" -lpng "$LIB_RT" "${ACL[@]}"     /usr/lib/llvm-8.0/lib/libLLVMSupport.a -lz -lrt -ldl -ltinfo -lm     /usr/lib/llvm-8.0/lib/libLLVMDemangle.a -lpthread -lglog -lgflags -lpthread -lgomp -lcma
+}
 t0=$(date +%s)
 build layers gpt2_run
 KV=0; if [ -d layers1 ] && [ -f glue/gpt2_kv.cpp ]; then build layers1 gpt2_kv; KV=1; fi
+if [ -n "$MINT" ]; then
+  # VTA 런타임(VTABundle.cpp conv_kernel)은 출력 타일을 최소 7x7 로 채워 계산한다(MIN_W_SIZE, MIN_H_SIZE).
+  # GPT-2 의 1x1 Conv 는 타일이 1x32(창) 또는 1x1(KV) 이라 실제 행의 7배·49배를 계산한다.
+  # 보드 빌드와 같은 플래그로 그 값만 바꾼 사본을 컴파일해 라이브러리 사본에 넣고, 실행기를 다시 링크한다.
+  FM=$(find "$BUILD" -path '*VTABundle.dir/flags.make' | head -1)
+  RFLAGS=$(sed -n 's/^CXX_FLAGS = //p' "$FM")
+  RDEFS=$(sed -n 's/^CXX_DEFINES = //p' "$FM" | grep -oE -- '-D(VTA|NESTC|DMLC|GLOW_WITH)[A-Za-z0-9_]*(=[^ ]*)?' | tr '
+' ' ')
+  RINCS=$(sed -n 's/^CXX_INCLUDES = //p' "$FM")
+  rm -rf rt; mkdir rt
+  sed -e "s/^#define MIN_W_SIZE 7$/#define MIN_W_SIZE $MINT/" -e "s/^#define MIN_H_SIZE 7$/#define MIN_H_SIZE $MINT/"     "$V/lib/Bundle/VTABundle.cpp" > rt/VTABundle.cpp
+  grep -c "^#define MIN_[WH]_SIZE $MINT$" rt/VTABundle.cpp | grep -qx 2 || { echo "MIN_*_SIZE 를 못 바꿨다" >&2; exit 1; }
+  ( cd rt && c++ $RFLAGS $RDEFS $RINCS -w -c VTABundle.cpp -o VTABundle.cpp.o && cp "$LIB_BUNDLE" libVTABundle.a && ar r libVTABundle.a VTABundle.cpp.o )
+  relink layers gpt2_run gpt2_run_t rt/libVTABundle.a
+  [ $KV = 0 ] || relink layers1 gpt2_kv gpt2_kv_t rt/libVTABundle.a
+  echo "   최소 타일 ${MINT}x${MINT} 런타임으로 gpt2_run_t$([ $KV = 0 ] || echo ', gpt2_kv_t') 도 만듦"
+fi
 echo "   빌드 $(( $(date +%s) - t0 )) 초"
 
 # 페이지 캐시가 CMA 영역을 차지하면 CmaFree 가 바닥으로 보인다(12/11 실측 3,964 kB).
@@ -70,7 +93,7 @@ echo "== 정확도 (VTA, 시험 창 $(ls inputs/x_*.bin | wc -l)개)"
 rm -f inputs/*.logits
 sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 ./gpt2_run layers glue inputs/x_*.bin > run.log 2>&1 || true
 sudo chown -R "$(id -u):$(id -g)" inputs run.log
-grep -E '^(적재|창당)' run.log || tail -20 run.log
+grep -E '^(적재|창당|VTA 층)' run.log || tail -20 run.log
 
 if [ $KV = 1 ]; then
   # 같은 시험 창을 KV 캐시 실행기로 한 토큰씩 넣는다. 결과(다음 토큰)는 창 단위와 같아야 한다.
@@ -78,7 +101,26 @@ if [ $KV = 1 ]; then
   rm -rf inputs_kv; mkdir inputs_kv; cp inputs/x_t*.bin inputs_kv/
   sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 ./gpt2_kv layers1 glue inputs_kv/x_t*.bin > run_kv.log 2>&1 || true
   sudo chown -R "$(id -u):$(id -g)" inputs_kv run_kv.log
-  grep -E '^(적재|토큰당)' run_kv.log || tail -20 run_kv.log
+  grep -E '^(적재|토큰당|VTA 층)' run_kv.log || tail -20 run_kv.log
+fi
+
+if [ -n "$MINT" ]; then
+  # 같은 입력을 최소 타일만 바꾼 런타임으로. int8 결과가 같으면 logits 가 비트 단위로 같아야 한다.
+  echo "== 최소 타일 ${MINT}x${MINT} (실험): 창 단위"
+  rm -rf inputs_t; mkdir inputs_t; cp inputs/x_*.bin inputs_t/
+  sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 ./gpt2_run_t layers glue inputs_t/x_*.bin > run_t.log 2>&1 || true
+  sudo chown -R "$(id -u):$(id -g)" inputs_t run_t.log
+  grep -E '^(적재|창당|VTA 층)' run_t.log || tail -20 run_t.log
+  same() { local a=$1 b=$2 n=0 k=0 f; for f in $a/*.logits; do k=$((k+1)); cmp -s "$f" "$b/$(basename "$f")" && n=$((n+1)); done; echo "$n/$k"; }
+  echo "   logits 비트 일치 $(same inputs inputs_t) (원래 런타임과)"
+  if [ $KV = 1 ]; then
+    echo "== 최소 타일 ${MINT}x${MINT} (실험): KV 캐시"
+    rm -rf inputs_kv_t; mkdir inputs_kv_t; cp inputs/x_t*.bin inputs_kv_t/
+    sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 ./gpt2_kv_t layers1 glue inputs_kv_t/x_t*.bin > run_kv_t.log 2>&1 || true
+    sudo chown -R "$(id -u):$(id -g)" inputs_kv_t run_kv_t.log
+    grep -E '^(적재|토큰당|VTA 층)' run_kv_t.log || tail -20 run_kv_t.log
+    echo "   logits 비트 일치 $(same inputs_kv inputs_kv_t) (원래 런타임과)"
+  fi
 fi
 
 echo "== 문장 이어 쓰기 데모 (VTA)"

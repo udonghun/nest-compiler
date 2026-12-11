@@ -144,6 +144,7 @@ BODY_WIN = r'''  std::vector<float> x(S * D), h(S * D), qkv(S * 3 * D), o(S * D)
     for (int i = 0; i < NLAYER; i++) (L[i].run ? lsum : fsum) += L[i].ms;
     printf("창당 평균 %.1f ms = VTA 층 %.1f ms + float 층 %.1f ms + head %.1f ms + 나머지(LN·어텐션·GELU) %.1f ms\n",
            tsum / n, lsum / n, fsum / n, hsum / n, (tsum - lsum - fsum - hsum) / n);
+    kind_report(n);
   }
 '''
 
@@ -249,6 +250,7 @@ BODY_KV = r'''  // KV 캐시: 블록마다 지난 토큰의 K, V 를 [CTX][D] �
     for (int i = 0; i < NLAYER; i++) (L[i].run ? lsum : fsum) += L[i].ms;
     printf("토큰당 평균 %.1f ms = VTA 층 %.1f ms + float 층 %.1f ms + 나머지(LN·어텐션·GELU) %.1f ms (KV 캐시 %d 토큰, head 는 창 끝에서만 %.1f ms)\n",
            tsum / ntok, lsum / ntok, fsum / ntok, (tsum - lsum - fsum - hsum) / ntok, ntok, hsum / (argc - 3));
+    kind_report(ntok);
   }
 '''
 
@@ -330,6 +332,14 @@ static void lin(int li, const float *in, float *out) {
   const float *y = (const float *)(l.m + l.yoff);
   for (int r = 0; r < S; r++) for (int n = 0; n < l.N; n++) out[r * l.N + n] = y[r * l.N + n] * l.t[n];
   l.ms += now() - t0;
+}
+
+// VTA 층 시간을 종류별로(qkv/proj/fc/fc2) n 으로 나눠 찍는다. 가중치 크기 비는 3:1:4:4.
+static void kind_report(double n) {
+  double s[4] = {0, 0, 0, 0};
+  for (int i = 0; i < NLAYER; i++) if (L[i].run) s[i % 4] += L[i].ms;
+  printf("VTA 층 종류별 qkv %.1f, proj %.1f, fc %.1f, fc2 %.1f ms
+", s[0] / n, s[1] / n, s[2] / n, s[3] / n);
 }
 
 static void layernorm(const float *x, float *y, const float *g, const float *b, int rows) {

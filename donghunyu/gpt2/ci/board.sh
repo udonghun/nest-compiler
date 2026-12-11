@@ -103,7 +103,7 @@ send() {
 
 run() {
   set +e
-  ssh board "bash $BOARD_DIR/board-gpt2.sh --dir $BOARD_DIR --src $BOARD_SRC --build $BOARD_SRC/build_aarch64_multi --resident $RESIDENT_MB --cma-min $CMA_MIN" \
+  ssh board "bash $BOARD_DIR/board-gpt2.sh --dir $BOARD_DIR --src $BOARD_SRC --build $BOARD_SRC/build_aarch64_multi --resident $RESIDENT_MB --cma-min $CMA_MIN ${MIN_TILE:+--min-tile $MIN_TILE}" \
     2>&1 | tee "$LOGS/board.log"
   set -e
   mkdir -p "$G/out/board"
