@@ -16,11 +16,17 @@ NEST-C 로 만든 모델을 **ZCU102 보드의 VTA/EVTA NPU 에서 실제로 돌
 
 ## 구성
 
-```
-GitHub (이 저장소)  ──job──▶  연구실 AIP 서버 (self-hosted 러너)  ──SSH──▶  ZCU102 보드
-  push / 버튼                   컴파일러 빌드, 양자화, 번들 생성              VTA 추론 (FPGA)
-  결과 요약 ◀──────────────────  판정·기록  ◀──────────────────────────────  결과
-```
+![CI 구성: 왼쪽 GitHub, 가운데 AIP 서버, 오른쪽 ZCU102 보드](donghunyu/resnet/docs/ci-overview.png)
+
+| GitHub | AIP 서버 (연구실) | ZCU102 보드 |
+|---|---|---|
+| nest-compiler 레포, udonghun fork | 러너 2개 (nest-compiler용, udonghun fork용) | 4코어 EVTA 비트스트림 (부팅 시 로드) |
+| push·PR 시 job 생성 | model-compiler 빌드 (도커) | vtalib, 번들 빌드 (ARM) |
+| 단위 테스트 build 7개 (nest-compiler만) | 보정 → int8 양자화 → 번들 생성 | VTA 추론 (단일 코어, 멀티코어) |
+| 결과 요약 표, 로그 14일 보관 | 정답·속도 판정, 기준값 비교 | CMA·커널 오류 확인 |
+
+- **흐름:** ① 서버 러너가 GitHub job 을 받는다 → ② SSH 로 보드에 번들을 보내 추론한다 → ③ 결과를 받아 판정한다 → ④ GitHub 에 결과를 올린다.
+- **workflow 파일:** 그림의 `build.yml` 은 [CI 결과서](donghunyu/resnet/docs/zcu102-ci-report.pdf) 작성 당시 기준이다. 이 fork 에서는 지금 `resnet-board.yml` 이 같은 일을 한다.
 
 - **러너 위치:** 보드는 교내망 안에 있어 GitHub 클라우드 러너로는 닿지 않는다. 그래서 같은 공유기 안의 연구실 서버에 러너를 두었다.
 - **포트:** 러너가 GitHub 에 먼저 접속해 일을 가져가는 방식이라 외부 포트는 열지 않았다.
