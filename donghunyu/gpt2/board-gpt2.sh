@@ -4,10 +4,11 @@
 #   board-gpt2.sh --dir ~/gpt2-vta --src ~/nest-compiler-sota --build ~/nest-compiler-sota/build_aarch64_multi
 #
 # --dir 구조 (서버의 workflow 가 보낸다)
-#   layers/<층>/<층>.cpp .h .weights.bin VTARuntime.h      VTA 층 번들 (float 층은 없음)
-#   glue/gpt2_run.cpp glue.bin st.bin float.bin head.bin wpe.bin
+#   layers/<층>/<층>.cpp .h .weights.bin VTARuntime.h      VTA 층 번들, 입력 32토큰 (float 층은 없음)
+#   layers1/<층>/...                                       같은 층, 입력 1토큰 (KV 캐시 실행기용)
+#   glue/gpt2_run.cpp gpt2_kv.cpp glue.bin st.bin float.bin head.bin wpe.bin
 #   inputs/x_*.bin   tokenizer/vocab.json merges.txt   gpt2_chat.py   demo.txt (한 줄에 문장 하나)
-# 결과: inputs/x_*.bin.logits, run.log("창당 평균"), demo.log
+# 결과: inputs/x_*.bin.logits, run.log("창당 평균"), inputs_kv/x_t*.bin.logits, run_kv.log("토큰당 평균"), demo.log
 #
 # 실행 중에 중단하지 않는다. VTA 가 열린 채 죽으면 CMA 가 반납되지 않아 재부팅해야 한다.
 set -euo pipefail
@@ -37,16 +38,21 @@ INC=(-I"$V/include" -I"$V/include/zcu102" -I"$V/include/zcu102/vta" -I"$V/includ
      -I"$SRC/vta/3rdparty/dlpack/include" -I"$SRC/vta/3rdparty/dmlc-core/include")
 CXXFLAGS=(-w -O3 -DNDEBUG -march=native -std=c++14)
 
-echo "== 컴파일 (VTA 층 $(ls layers | wc -l)개 + 실행기)"
+# build <번들 폴더> <실행기 이름>: 층 번들과 glue/<이름>.cpp 를 컴파일해 ./<이름> 으로 링크한다
+build() {
+  local LD=$1 EXE=$2
+  echo "== 컴파일 ($EXE: VTA 층 $(ls $LD | wc -l)개 + 실행기)"
+  ls $LD | xargs -P 3 -I{} sh -c "c++ ${CXXFLAGS[*]} ${INC[*]} -I$LD/{} -c $LD/{}/{}.cpp -o $LD/{}/{}.o"
+  local LINC; LINC=$(for d in $LD/*/; do printf -- '-I%s ' "$d"; done)
+  c++ "${CXXFLAGS[@]}" -fopenmp "${INC[@]}" $LINC -DUSE_VTA -c glue/$EXE.cpp -o glue/$EXE.o
+  c++ "${CXXFLAGS[@]}" -fopenmp glue/$EXE.o $LD/*/*.o -o $EXE \
+    "$LIB_BUNDLE" -lpng "$LIB_RT" "${ACL[@]}" \
+    /usr/lib/llvm-8.0/lib/libLLVMSupport.a -lz -lrt -ldl -ltinfo -lm \
+    /usr/lib/llvm-8.0/lib/libLLVMDemangle.a -lpthread -lglog -lgflags -lpthread -lgomp -lcma
+}
 t0=$(date +%s)
-ls layers | xargs -P 3 -I{} sh -c "c++ ${CXXFLAGS[*]} ${INC[*]} -Ilayers/{} -c layers/{}/{}.cpp -o layers/{}/{}.o"
-LINC=$(for d in layers/*/; do printf -- '-I%s ' "$d"; done)
-c++ "${CXXFLAGS[@]}" -fopenmp "${INC[@]}" $LINC -DUSE_VTA -c glue/gpt2_run.cpp -o glue/gpt2_run.o
-echo "== 링크"
-c++ "${CXXFLAGS[@]}" -fopenmp glue/gpt2_run.o layers/*/*.o -o gpt2_run \
-  "$LIB_BUNDLE" -lpng "$LIB_RT" "${ACL[@]}" \
-  /usr/lib/llvm-8.0/lib/libLLVMSupport.a -lz -lrt -ldl -ltinfo -lm \
-  /usr/lib/llvm-8.0/lib/libLLVMDemangle.a -lpthread -lglog -lgflags -lpthread -lgomp -lcma
+build layers gpt2_run
+KV=0; if [ -d layers1 ] && [ -f glue/gpt2_kv.cpp ]; then build layers1 gpt2_kv; KV=1; fi
 echo "   빌드 $(( $(date +%s) - t0 )) 초"
 
 # 페이지 캐시가 CMA 영역을 차지하면 CmaFree 가 바닥으로 보인다(12/11 실측 3,964 kB).
@@ -66,6 +72,15 @@ sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 ./gpt2_run layers glue inputs/x_*.b
 sudo chown -R "$(id -u):$(id -g)" inputs run.log
 grep -E '^(적재|창당)' run.log || tail -20 run.log
 
+if [ $KV = 1 ]; then
+  # 같은 시험 창을 KV 캐시 실행기로 한 토큰씩 넣는다. 결과(다음 토큰)는 창 단위와 같아야 한다.
+  echo "== KV 캐시 (VTA, 시험 창 $(ls inputs/x_t*.bin | wc -l)개를 한 토큰씩)"
+  rm -rf inputs_kv; mkdir inputs_kv; cp inputs/x_t*.bin inputs_kv/
+  sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 ./gpt2_kv layers1 glue inputs_kv/x_t*.bin > run_kv.log 2>&1 || true
+  sudo chown -R "$(id -u):$(id -g)" inputs_kv run_kv.log
+  grep -E '^(적재|토큰당)' run_kv.log || tail -20 run_kv.log
+fi
+
 echo "== 문장 이어 쓰기 데모 (VTA)"
 : > demo.log
 if [ -f demo.txt ]; then
@@ -75,6 +90,13 @@ if [ -f demo.txt ]; then
       echo "### top-k 40, temp 0.8: $line"; sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 python3 gpt2_chat.py "$line" -n 30 --seed 7
     } >> demo.log 2>&1 || true
   done < demo.txt
+  # 속도 비교: 첫 문장을 예전 방식(32토큰 창을 매번 다시 계산)으로도 한 번
+  if [ $KV = 1 ]; then
+    line=$(grep -m1 . demo.txt)
+    { echo "### greedy, 창 단위 (KV 캐시 없이, 비교용): $line"
+      sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 python3 gpt2_chat.py "$line" -n 30 --greedy --window
+    } >> demo.log 2>&1 || true
+  fi
 fi
 cat demo.log
 
@@ -82,4 +104,6 @@ sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
 echo "   CMA 여유 $(cma) kB (실행 뒤)"
 OOPS=$(sudo dmesg | tail -n +$((N0 + 1)) | grep -c -iE 'SError|Internal error|Oops' || true)
 echo "   커널 oops ${OOPS}건 (실행 중 새로 생긴 dmesg)"
-grep -q '^창당 평균' run.log && echo "== 실행 완료" || { echo "== 실행 실패"; exit 1; }
+grep -q '^창당 평균' run.log || { echo "== 실행 실패 (창 단위)"; exit 1; }
+[ $KV = 0 ] || grep -q '^토큰당 평균' run_kv.log || { echo "== 실행 실패 (KV 캐시)"; exit 1; }
+echo "== 실행 완료"

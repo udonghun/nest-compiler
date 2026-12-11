@@ -2,9 +2,9 @@
 # GPT-2 보드 설치·시험 (ZCU102 VTA). .github/workflows/gpt2-board.yml 이 단계마다 부른다.
 #
 #   board.sh setup     보드 접속 설정, 서버 컴파일러·보드 런타임 확인
-#   board.sh prep      서버: 보정·R8, 층 ONNX, 실행기 소스, 시험 입력 (prep_vta.py, gen_glue.py)
-#   board.sh compile   서버: VTA 층 번들 (compile_layers.sh vta)
-#   board.sh q8        서버: 같은 프로파일의 CPU int8 번들로 예상 정확도
+#   board.sh prep      서버: 보정·R8, 층 ONNX(입력 32토큰, 1토큰), 실행기 소스 2개, 시험 입력
+#   board.sh compile   서버: VTA 층 번들 (compile_layers.sh vta) — 입력 32토큰 한 벌, 1토큰(KV 캐시용) 한 벌
+#   board.sh q8        서버: 같은 프로파일의 CPU int8 번들로 예상 정확도, KV 캐시 실행기 대조
 #   board.sh send      보드 ~/gpt2-vta 로 전송 (약 330 MB, 매번 새로 만든다)
 #   board.sh run       보드: 빌드 → 정확도 120창 → demo.txt 문장 이어 쓰기 → HF 와 비교   ← VTA 사용
 #   board.sh clean     보드: 페이지 캐시 비우기, 오브젝트 파일 정리 (실패해도 항상)
@@ -63,28 +63,35 @@ prep() {
   echo "모델 $LABEL, float 층 $FLOAT_LAYERS, 보드 $BOARD_DIR"
   "$PY" prep_vta.py --out out --float "$FLOAT_LAYERS" 2>&1 | grep -v -iE 'warn|attention mask|Setting' | tee "$LOGS/prep.log"
   "$PY" gen_glue.py --out out
+  "$PY" make_s1.py --out out          # KV 캐시용: 같은 층을 입력 1토큰으로
+  "$PY" gen_glue.py --out out --kv
 }
 
 compile() {
   cd "$G"
   JOBS=12 ./compile_layers.sh vta out/vta | tee "$LOGS/compile.log"
+  LAYERS=out/layers1 JOBS=12 ./compile_layers.sh vta out/vta1 | sed 's/^vta:/vta (1토큰):/' | tee -a "$LOGS/compile.log"
 }
 
 q8() {
   cd "$G"
   JOBS=12 ./compile_layers.sh q8 out/q8 | tail -1
   OMP_NUM_THREADS=4 ./run_server.sh out/q8 2>&1 | grep -v -i warning | tail -3 | tee "$LOGS/server-q8.log"
+  LAYERS=out/layers1 PROF=out/vta1 JOBS=12 ./compile_layers.sh q8 out/q81 | tail -1
+  OMP_NUM_THREADS=4 ./run_server.sh out/q81 gpt2_kv 2>&1 | grep -v -i warning | tail -3 | tee "$LOGS/server-q8-kv.log"
 }
 
 send() {
   cd "$G/out"
-  rm -rf pack; mkdir -p pack/layers pack/glue pack/inputs pack/tokenizer
-  local d n td
-  for d in vta/*/; do
-    n=$(basename "$d"); mkdir -p "pack/layers/$n"
-    cp "$d/$n.cpp" "$d/$n.h" "$d/$n.weights.bin" "$d/VTARuntime.h" "pack/layers/$n/"
+  rm -rf pack; mkdir -p pack/layers pack/layers1 pack/glue pack/inputs pack/tokenizer
+  local d n td s
+  for s in "" 1; do
+    for d in vta$s/*/; do
+      n=$(basename "$d"); mkdir -p "pack/layers$s/$n"
+      cp "$d/$n.cpp" "$d/$n.h" "$d/$n.weights.bin" "$d/VTARuntime.h" "pack/layers$s/$n/"
+    done
   done
-  cp glue/gpt2_run.cpp glue/glue.bin glue/st.bin glue/float.bin glue/head.bin glue/wpe.bin pack/glue/
+  cp glue/gpt2_run.cpp glue/gpt2_kv.cpp glue/glue.bin glue/st.bin glue/float.bin glue/head.bin glue/wpe.bin pack/glue/
   cp inputs/x_*.bin pack/inputs/
   cp ../board-gpt2.sh ../gpt2_chat.py ../demo.txt pack/
   td=$(dirname "$(ls "$HOME"/.cache/huggingface/hub/models--gpt2/snapshots/*/vocab.json | head -1)")
@@ -103,11 +110,25 @@ run() {
   scp "board:$BOARD_DIR/inputs/*.logits" "$G/out/board/" || true
   cp "$G"/out/inputs/ref_*.npy "$G/out/board/"
   "$PY" "$G/compare.py" "$G/out/board" 1e9 | tee "$LOGS/board-compare.log"
+  mkdir -p "$G/out/board_kv"
+  scp "board:$BOARD_DIR/inputs_kv/*.logits" "$G/out/board_kv/" || true
+  cp "$G"/out/inputs/ref_t*.npy "$G/out/board_kv/"
+  "$PY" "$G/compare.py" "$G/out/board_kv" 1e9 | tee "$LOGS/board-compare-kv.log"
+  # KV 캐시 실행기와 창 단위 실행기의 다음 토큰이 같은지 (같은 시험 창)
+  "$PY" - "$G/out/board" "$G/out/board_kv" <<'PY' | tee -a "$LOGS/board-compare-kv.log"
+import glob, os, sys
+import numpy as np
+a, b = sys.argv[1], sys.argv[2]
+fs = sorted(glob.glob(b + "/x_t*.logits"))
+same = sum(int(np.fromfile(f, np.float32).argmax() == np.fromfile(os.path.join(a, os.path.basename(f)), np.float32).argmax())
+           for f in fs if os.path.exists(os.path.join(a, os.path.basename(f))))
+print(f"[KV 대 창 단위] 다음 토큰 같음 {same}/{len(fs)}")
+PY
   grep -q '^== 실행 완료' "$LOGS/board.log"
 }
 
 clean() {
-  ssh board "sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null; grep CmaFree /proc/meminfo; rm -rf $BOARD_DIR/layers/*/*.o" || true
+  ssh board "sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null; grep CmaFree /proc/meminfo; rm -rf $BOARD_DIR/layers/*/*.o $BOARD_DIR/layers1/*/*.o" || true
 }
 
 summary() {
@@ -124,6 +145,9 @@ summary() {
     echo "| 서버 CPU int8 (예상) | $(grep -o 'top-1 일치 .*)' "$LOGS/server-q8.log" 2>/dev/null || echo -) |"
     echo "| 보드 VTA | $(grep -o 'top-1 일치 .*)' "$LOGS/board-compare.log" 2>/dev/null || echo -) |"
     echo "| 보드 창당 시간 | $(grep '^창당 평균' "$LOGS/board.log" 2>/dev/null | sed 's/^창당 평균 //' || echo -) |"
+    echo "| 서버 KV 캐시 (시험 20창) | $(grep -o 'top-1 일치 .*)' "$LOGS/server-q8-kv.log" 2>/dev/null || echo -) |"
+    echo "| 보드 KV 캐시 (시험 20창) | $(grep -o 'top-1 일치 .*)' "$LOGS/board-compare-kv.log" 2>/dev/null || echo -), $(grep -o '다음 토큰 같음 .*' "$LOGS/board-compare-kv.log" 2>/dev/null || echo -) (창 단위와) |"
+    echo "| 보드 KV 토큰당 시간 | $(grep '^토큰당 평균' "$LOGS/board.log" 2>/dev/null | sed 's/^토큰당 평균 //' || echo -) |"
     echo "| CMA | $(grep 'CMA 여유' "$LOGS/board.log" 2>/dev/null | sed 's/^ *//' | paste -sd ' / ' || echo -) |"
     echo "| 커널 oops | $(grep -o '커널 oops [0-9]*건' "$LOGS/board.log" 2>/dev/null || echo -) |"
     echo ''

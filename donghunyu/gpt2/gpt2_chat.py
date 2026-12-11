@@ -9,6 +9,8 @@
   python3 gpt2_chat.py --tokenize "Hello"      # 토큰 번호만 출력
 
 옵션: -n 생성 토큰 수(30), --topk 40, --temp 0.8, --seed 1234, --greedy
+      --window  KV 캐시 실행기(gpt2_kv) 대신 예전 창 단위 실행기(gpt2_run, 최근 32토큰만 봄)를 쓴다
+KV 캐시 실행기가 있으면 그것을 쓴다: 새 토큰마다 1토큰만 계산하고 문맥은 최대 1024토큰이다.
 VTA 는 /dev/xlnk 를 쓰므로 실행기는 root 로 돈다. 생성 중 Ctrl+C 를 누르지 않는다
 (VTA 가 열린 채 끊기면 CMA 가 반납되지 않아 보드를 재부팅해야 한다).
 문장 하나를 생성할 때마다 끝에서 페이지 캐시를 비우고 CmaFree 를 보여 준다(손으로 청소할 필요 없음).
@@ -89,6 +91,10 @@ def clean_cma():
     print("  [CMA 여유 %d kB, 페이지 캐시 비움]" % cma_free())
 
 
+def use_kv(a):
+    return not a.window and os.path.exists(os.path.join(HERE, "gpt2_kv")) and os.path.isdir(os.path.join(HERE, "layers1"))
+
+
 def generate(tok, ids, a):
     try:
         return _generate(tok, ids, a)
@@ -101,7 +107,8 @@ def _generate(tok, ids, a):
     rf = os.path.join(HERE, "resident_mb")
     if "GPT2_RESIDENT_MB" not in os.environ and os.path.exists(rf):
         os.environ["GPT2_RESIDENT_MB"] = open(rf).read().strip()
-    cmd = [os.path.join(HERE, "gpt2_run"), os.path.join(HERE, "layers"), os.path.join(HERE, "glue"), "--gen", str(a.n),
+    exe, lay = ("gpt2_run", "layers") if not use_kv(a) else ("gpt2_kv", "layers1")
+    cmd = [os.path.join(HERE, exe), os.path.join(HERE, lay), os.path.join(HERE, "glue"), "--gen", str(a.n),
            "1" if a.greedy else str(a.topk), str(a.temp), str(a.seed)]
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     p.stdin.write(" ".join(map(str, ids))); p.stdin.close()
@@ -128,6 +135,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1234); ap.add_argument("--greedy", action="store_true")
     ap.add_argument("--tokenize"); ap.add_argument("--tokdir", default=os.path.join(HERE, "tokenizer"))
     ap.add_argument("--stdin", action="store_true", help="문장을 표준입력에서 읽는다 (웹 폼·CI 에서 따옴표 문제 없이)")
+    ap.add_argument("--window", action="store_true", help="KV 캐시 없이 예전 창 단위 실행기를 쓴다 (비교용)")
     a = ap.parse_args()
     tok = Tok(a.tokdir)
     if a.tokenize is not None:
@@ -137,8 +145,9 @@ def main():
         if not a.prompt:
             print("입력 문장이 비어 있습니다."); return
         ids = tok.encode(a.prompt)
-        if len(ids) > 32:
-            print("  [입력 %d토큰 중 마지막 32토큰만 봅니다]" % len(ids))
+        lim = 1024 - a.n if use_kv(a) else 32
+        if len(ids) > lim:
+            print("  [입력 %d토큰 중 마지막 %d토큰만 봅니다]" % (len(ids), lim))
     if a.prompt:
         generate(tok, tok.encode(a.prompt), a); return
     print("문장을 입력하면 GPT-2 가 이어서 씁니다 (빈 줄이면 끝).")

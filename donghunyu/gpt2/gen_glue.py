@@ -17,11 +17,14 @@ CMA 에 계속 올려 두고, 나머지 층은 실행할 때마다 올렸다가(
 
 크기는 gpt2cfg.py (환경변수 GPT2_MODEL) 를 따른다.
 
-사용: python gen_glue.py --out out [--seq 32]   -> out/glue/gpt2_run.cpp
+사용: python gen_glue.py --out out [--seq 32]   -> out/glue/gpt2_run.cpp   (창 단위, S=32 번들)
+      python gen_glue.py --out out --kv         -> out/glue/gpt2_kv.cpp    (KV 캐시, S=1 번들)
 실행: gpt2_run <번들 폴더> <glue 폴더> <x.bin ...>        시험: x.bin 옆에 .logits 저장
       gpt2_run <번들 폴더> <glue 폴더> --gen N [topk temp seed]
             표준입력의 토큰 번호들(공백 구분) 뒤로 N 개를 생성해 한 줄에 하나씩 출력
             topk 1 이면 가장 높은 토큰만 고른다(greedy)
+KV 캐시 실행기(gpt2_kv)도 같은 인자를 받는다. 토큰을 하나씩 처리하며 블록마다 K, V 를 저장하므로
+새 토큰은 1행만 계산하고, 문맥은 32 토큰 창이 아니라 최대 1024 토큰(절대 위치)이다.
 """
 import argparse, os
 from gpt2cfg import NL, D, H, HD
@@ -34,7 +37,7 @@ def names():
     return [f"l{i}_{k}" for i in range(NL) for k, _, _ in KINDS]
 
 
-def cpp(seq, floats=frozenset()):
+def cpp(seq, floats=frozenset(), kv=False):
     ns = names()
     inc = "\n".join(f'#include "{n}.h"' for n in ns if n not in floats)
     kn = {k: (K, N) for k, K, N in KINDS}
@@ -46,10 +49,208 @@ def cpp(seq, floats=frozenset()):
         return f'  {{"{n}", {n}, &{n}_config, LOADF({n}), DESTF({n}), {K}, {N}}}'
 
     tab = ",\n".join(row(n) for n in ns)
-    return TEMPLATE.replace("@INC@", inc).replace("@TAB@", tab).replace("@S@", str(seq)) \
+    return TEMPLATE.replace("@BODY@", BODY_KV if kv else BODY_WIN).replace("@INC@", inc).replace("@TAB@", tab).replace("@S@", str(seq)) \
         .replace("@D@", str(D)).replace("@H@", str(H)).replace("@HD@", str(HD)) \
         .replace("@V@", str(V)).replace("@NL@", str(NL))
 
+
+BODY_WIN = r'''  std::vector<float> x(S * D), h(S * D), qkv(S * 3 * D), o(S * D), t(S * D), f(S * 4 * D), lg(V);
+  double hsum = 0;
+  // 창 하나 계산: x[S*D] (행 0..p 가 유효, 그 뒤 행은 인과 마스크 때문에 영향 없음) -> lg = 위치 p 의 다음 토큰 점수
+  auto run_window = [&](int p) {
+    for (int b = 0; b < NL; b++) {
+      const float *ln1g = &P[(b * 4 + 0) * D], *ln1b = &P[(b * 4 + 1) * D], *ln2g = &P[(b * 4 + 2) * D], *ln2b = &P[(b * 4 + 3) * D];
+      layernorm(x.data(), h.data(), ln1g, ln1b, S);
+      lin(b * 4 + 0, h.data(), qkv.data());
+      // 어텐션: qkv 한 행 = [q(768) | k(768) | v(768)], 헤드 hh 는 각 768 안의 64 칸.
+      #pragma omp parallel for collapse(2) schedule(static)
+      for (int hh = 0; hh < H; hh++) {
+        for (int i = 0; i < S; i++) {
+          float sc[S];
+          const float *q = &qkv[i * 3 * D + hh * HD];
+          float mx = -1e30f;
+          for (int j = 0; j <= i; j++) {
+            const float *k = &qkv[j * 3 * D + D + hh * HD];
+            float s = 0; for (int d = 0; d < HD; d++) s += q[d] * k[d];
+            sc[j] = s * (1.0f / std::sqrt((float)HD)); if (sc[j] > mx) mx = sc[j];
+          }
+          float sum = 0;
+          for (int j = 0; j <= i; j++) { sc[j] = std::exp(sc[j] - mx); sum += sc[j]; }
+          float *oo = &o[i * D + hh * HD];
+          for (int d = 0; d < HD; d++) oo[d] = 0;
+          for (int j = 0; j <= i; j++) {
+            const float *v = &qkv[j * 3 * D + 2 * D + hh * HD]; float w = sc[j] / sum;
+            for (int d = 0; d < HD; d++) oo[d] += w * v[d];
+          }
+        }
+      }
+      lin(b * 4 + 1, o.data(), t.data());
+      for (int i = 0; i < S * D; i++) x[i] += t[i];
+      layernorm(x.data(), h.data(), ln2g, ln2b, S);
+      lin(b * 4 + 2, h.data(), f.data());
+      #pragma omp parallel for schedule(static)
+      for (int i = 0; i < S * 4 * D; i++) { float u = f[i]; f[i] = 0.5f * u * (1.0f + std::tanh(0.7978845608028654f * (u + 0.044715f * u * u * u))); }
+      lin(b * 4 + 3, f.data(), t.data());
+      for (int i = 0; i < S * D; i++) x[i] += t[i];
+    }
+    double th = now();
+    layernorm(&x[p * D], h.data(), &P[NL * 4 * D], &P[NL * 4 * D + D], 1);
+    #pragma omp parallel for schedule(static)
+    for (int k = 0; k < V; k++) { const float *w = &head[(size_t)k * D]; float s = 0; for (int d = 0; d < D; d++) s += w[d] * h[d]; lg[k] = s; }
+    hsum += now() - th;
+  };
+
+  if (std::string(argv[3]) == "--gen") {
+    // 생성: 표준입력 토큰 뒤로 N 개. 창은 최근 S 토큰이고 위치는 창 안에서 0부터 센다.
+    int N = argc > 4 ? atoi(argv[4]) : 20, topk = argc > 5 ? atoi(argv[5]) : 40;
+    float temp = argc > 6 ? (float)atof(argv[6]) : 0.8f; unsigned seed = argc > 7 ? (unsigned)atoi(argv[7]) : 1234u;
+    std::mt19937 rng(seed);
+    std::vector<int> ids; int v;
+    while (std::cin >> v) if (v >= 0 && v < V) ids.push_back(v);
+    if (ids.empty()) { fprintf(stderr, "입력 토큰 없음\n"); return 2; }
+    double tg = now();
+    for (int g = 0; g < N; g++) {
+      int n = ids.size(), st = std::max(0, n - S), p = n - st - 1;
+      std::fill(x.begin(), x.end(), 0.0f);
+      for (int i = st; i < n; i++) for (int d = 0; d < D; d++)
+        x[(i - st) * D + d] = head[(size_t)ids[i] * D + d] + wpe[(size_t)(i - st) * D + d];
+      run_window(p);
+      int next;
+      if (topk <= 1) { next = std::max_element(lg.begin(), lg.end()) - lg.begin(); }
+      else {
+        std::vector<int> idx(V); for (int k = 0; k < V; k++) idx[k] = k;
+        std::partial_sort(idx.begin(), idx.begin() + topk, idx.end(), [&](int a, int b) { return lg[a] > lg[b]; });
+        std::vector<double> pr(topk); double mx = lg[idx[0]];
+        for (int k = 0; k < topk; k++) pr[k] = std::exp((lg[idx[k]] - mx) / temp);
+        std::discrete_distribution<int> dd(pr.begin(), pr.end()); next = idx[dd(rng)];
+      }
+      ids.push_back(next);
+      printf("%d\n", next); fflush(stdout);
+    }
+    fprintf(stderr, "생성 %d 토큰, 토큰당 %.0f ms\n", N, (now() - tg) / N);
+  } else {
+    double tsum = 0;
+    for (int ai = 3; ai < argc; ai++) {
+      readf(argv[ai], x.data(), S * D * 4);
+      double ts = now();
+      run_window(S - 1);
+      int best = 0; for (int k = 1; k < V; k++) if (lg[k] > lg[best]) best = k;
+      double ms = now() - ts; tsum += ms;
+      printf("%s top1=%d %.1f ms\n", argv[ai], best, ms);
+      std::string of = std::string(argv[ai]) + ".logits";
+      FILE *fp = fopen(of.c_str(), "wb"); fwrite(lg.data(), 4, V, fp); fclose(fp);
+    }
+    int n = argc - 3; double lsum = 0, fsum = 0;
+    for (int i = 0; i < NLAYER; i++) (L[i].run ? lsum : fsum) += L[i].ms;
+    printf("창당 평균 %.1f ms = VTA 층 %.1f ms + float 층 %.1f ms + head %.1f ms + 나머지(LN·어텐션·GELU) %.1f ms\n",
+           tsum / n, lsum / n, fsum / n, hsum / n, (tsum - lsum - fsum - hsum) / n);
+  }
+'''
+
+BODY_KV = r'''  // KV 캐시: 블록마다 지난 토큰의 K, V 를 [CTX][D] 로 둔다. 새 토큰은 1행만 계산한다(S = 1 번들).
+  // 위치는 0 부터 CTX-1 까지 절대 위치(원래 GPT-2 와 같다). 값으로 채우지 않아 쓰는 만큼만 메모리를 차지한다.
+  const int CTX = 1024;
+  std::vector<float> x(D), h(D), qkv(3 * D), o(D), t(D), f(4 * D), lg(V);
+  std::unique_ptr<float[]> Kc(new float[(size_t)NL * CTX * D]), Vc(new float[(size_t)NL * CTX * D]);
+  double hsum = 0;
+  // x[D] = 위치 pos 토큰의 임베딩(+위치). logits 가 참이면 끝에 lg 를 채운다.
+  auto step = [&](int pos, bool logits) {
+    for (int b = 0; b < NL; b++) {
+      const float *ln1g = &P[(b * 4 + 0) * D], *ln1b = &P[(b * 4 + 1) * D], *ln2g = &P[(b * 4 + 2) * D], *ln2b = &P[(b * 4 + 3) * D];
+      layernorm(x.data(), h.data(), ln1g, ln1b, 1);
+      lin(b * 4 + 0, h.data(), qkv.data());
+      float *K0 = &Kc[(size_t)b * CTX * D], *V0 = &Vc[(size_t)b * CTX * D];
+      memcpy(K0 + (size_t)pos * D, &qkv[D], D * sizeof(float));
+      memcpy(V0 + (size_t)pos * D, &qkv[2 * D], D * sizeof(float));
+      #pragma omp parallel for schedule(static)
+      for (int hh = 0; hh < H; hh++) {
+        std::vector<float> sc(pos + 1);
+        const float *q = &qkv[hh * HD];
+        float mx = -1e30f;
+        for (int j = 0; j <= pos; j++) {
+          const float *k = K0 + (size_t)j * D + hh * HD;
+          float s = 0; for (int d = 0; d < HD; d++) s += q[d] * k[d];
+          sc[j] = s * (1.0f / std::sqrt((float)HD)); if (sc[j] > mx) mx = sc[j];
+        }
+        float sum = 0;
+        for (int j = 0; j <= pos; j++) { sc[j] = std::exp(sc[j] - mx); sum += sc[j]; }
+        float *oo = &o[hh * HD];
+        for (int d = 0; d < HD; d++) oo[d] = 0;
+        for (int j = 0; j <= pos; j++) {
+          const float *v = V0 + (size_t)j * D + hh * HD; float w = sc[j] / sum;
+          for (int d = 0; d < HD; d++) oo[d] += w * v[d];
+        }
+      }
+      lin(b * 4 + 1, o.data(), t.data());
+      for (int i = 0; i < D; i++) x[i] += t[i];
+      layernorm(x.data(), h.data(), ln2g, ln2b, 1);
+      lin(b * 4 + 2, h.data(), f.data());
+      #pragma omp parallel for schedule(static)
+      for (int i = 0; i < 4 * D; i++) { float u = f[i]; f[i] = 0.5f * u * (1.0f + std::tanh(0.7978845608028654f * (u + 0.044715f * u * u * u))); }
+      lin(b * 4 + 3, f.data(), t.data());
+      for (int i = 0; i < D; i++) x[i] += t[i];
+    }
+    if (!logits) return;
+    double th = now();
+    layernorm(x.data(), h.data(), &P[NL * 4 * D], &P[NL * 4 * D + D], 1);
+    #pragma omp parallel for schedule(static)
+    for (int k = 0; k < V; k++) { const float *w = &head[(size_t)k * D]; float s = 0; for (int d = 0; d < D; d++) s += w[d] * h[d]; lg[k] = s; }
+    hsum += now() - th;
+  };
+  auto emb = [&](int id, int pos) { for (int d = 0; d < D; d++) x[d] = head[(size_t)id * D + d] + wpe[(size_t)pos * D + d]; };
+
+  if (std::string(argv[3]) == "--gen") {
+    // 생성: 표준입력 토큰을 한 개씩 캐시에 넣은 뒤(프롬프트) N 개를 만든다. 합이 CTX 를 넘으면 앞을 버린다.
+    int N = argc > 4 ? atoi(argv[4]) : 20, topk = argc > 5 ? atoi(argv[5]) : 40;
+    float temp = argc > 6 ? (float)atof(argv[6]) : 0.8f; unsigned seed = argc > 7 ? (unsigned)atoi(argv[7]) : 1234u;
+    std::mt19937 rng(seed);
+    std::vector<int> ids; int v;
+    while (std::cin >> v) if (v >= 0 && v < V) ids.push_back(v);
+    if (ids.empty()) { fprintf(stderr, "입력 토큰 없음\n"); return 2; }
+    N = std::max(1, std::min(N, CTX - 1));
+    if ((int)ids.size() + N > CTX) ids.erase(ids.begin(), ids.end() - (CTX - N));
+    double tp = now();
+    int n0 = ids.size();
+    for (int i = 0; i < n0; i++) { emb(ids[i], i); step(i, i == n0 - 1); }
+    double tpre = now() - tp, tg = now();
+    for (int g = 0; g < N; g++) {
+      int next;
+      if (topk <= 1) { next = std::max_element(lg.begin(), lg.end()) - lg.begin(); }
+      else {
+        std::vector<int> idx(V); for (int k = 0; k < V; k++) idx[k] = k;
+        std::partial_sort(idx.begin(), idx.begin() + topk, idx.end(), [&](int a, int b) { return lg[a] > lg[b]; });
+        std::vector<double> pr(topk); double mx = lg[idx[0]];
+        for (int k = 0; k < topk; k++) pr[k] = std::exp((lg[idx[k]] - mx) / temp);
+        std::discrete_distribution<int> dd(pr.begin(), pr.end()); next = idx[dd(rng)];
+      }
+      ids.push_back(next);
+      printf("%d\n", next); fflush(stdout);
+      if (g + 1 < N) { emb(next, ids.size() - 1); step(ids.size() - 1, true); }
+    }
+    fprintf(stderr, "생성 %d 토큰, 토큰당 %.0f ms (KV 캐시, 프롬프트 %d 토큰 %.0f ms)\n",
+            N, N > 1 ? (now() - tg) / (N - 1) : 0.0, n0, tpre);
+  } else {
+    // 시험: x.bin(창 [R][D], 위치 포함 임베딩)을 한 행씩 캐시에 넣고 마지막 행 뒤 다음 토큰을 본다.
+    double tsum = 0; int ntok = 0;
+    std::vector<float> xb((size_t)CTX * D);
+    for (int ai = 3; ai < argc; ai++) {
+      FILE *fp = fopen(argv[ai], "rb");
+      if (!fp) { fprintf(stderr, "읽기 실패 %s\n", argv[ai]); return 3; }
+      int R = fread(xb.data(), 4, xb.size(), fp) / D; fclose(fp);
+      double ts = now();
+      for (int r = 0; r < R; r++) { memcpy(x.data(), &xb[(size_t)r * D], D * sizeof(float)); step(r, r == R - 1); }
+      int best = 0; for (int k = 1; k < V; k++) if (lg[k] > lg[best]) best = k;
+      double ms = now() - ts; tsum += ms; ntok += R;
+      printf("%s top1=%d %.1f ms\n", argv[ai], best, ms);
+      std::string of = std::string(argv[ai]) + ".logits";
+      FILE *op = fopen(of.c_str(), "wb"); fwrite(lg.data(), 4, V, op); fclose(op);
+    }
+    double lsum = 0, fsum = 0;
+    for (int i = 0; i < NLAYER; i++) (L[i].run ? lsum : fsum) += L[i].ms;
+    printf("토큰당 평균 %.1f ms = VTA 층 %.1f ms + float 층 %.1f ms + 나머지(LN·어텐션·GELU) %.1f ms (KV 캐시 %d 토큰, head 는 창 끝에서만 %.1f ms)\n",
+           tsum / ntok, lsum / ntok, fsum / ntok, (tsum - lsum - fsum - hsum) / ntok, ntok, hsum / (argc - 3));
+  }
+'''
 
 TEMPLATE = r'''// 자동 생성: gen_glue.py. 손으로 고치지 않는다.
 #include <algorithm>
@@ -59,6 +260,7 @@ TEMPLATE = r'''// 자동 생성: gen_glue.py. 손으로 고치지 않는다.
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -182,98 +384,7 @@ int main(int argc, char **argv) {
   fprintf(stderr, "적재 %.0f ms (VTA 층 %d개, float 층 %d개, CMA 상주 %.0f MB, 스트리밍 %d개 %.0f MB)\n",
           now() - t0, NLAYER - nf, nf, used / 1048576.0, nstream, streamed / 1048576.0);
 
-  std::vector<float> x(S * D), h(S * D), qkv(S * 3 * D), o(S * D), t(S * D), f(S * 4 * D), lg(V);
-  double hsum = 0;
-  // 창 하나 계산: x[S*D] (행 0..p 가 유효, 그 뒤 행은 인과 마스크 때문에 영향 없음) -> lg = 위치 p 의 다음 토큰 점수
-  auto run_window = [&](int p) {
-    for (int b = 0; b < NL; b++) {
-      const float *ln1g = &P[(b * 4 + 0) * D], *ln1b = &P[(b * 4 + 1) * D], *ln2g = &P[(b * 4 + 2) * D], *ln2b = &P[(b * 4 + 3) * D];
-      layernorm(x.data(), h.data(), ln1g, ln1b, S);
-      lin(b * 4 + 0, h.data(), qkv.data());
-      // 어텐션: qkv 한 행 = [q(768) | k(768) | v(768)], 헤드 hh 는 각 768 안의 64 칸.
-      #pragma omp parallel for collapse(2) schedule(static)
-      for (int hh = 0; hh < H; hh++) {
-        for (int i = 0; i < S; i++) {
-          float sc[S];
-          const float *q = &qkv[i * 3 * D + hh * HD];
-          float mx = -1e30f;
-          for (int j = 0; j <= i; j++) {
-            const float *k = &qkv[j * 3 * D + D + hh * HD];
-            float s = 0; for (int d = 0; d < HD; d++) s += q[d] * k[d];
-            sc[j] = s * (1.0f / std::sqrt((float)HD)); if (sc[j] > mx) mx = sc[j];
-          }
-          float sum = 0;
-          for (int j = 0; j <= i; j++) { sc[j] = std::exp(sc[j] - mx); sum += sc[j]; }
-          float *oo = &o[i * D + hh * HD];
-          for (int d = 0; d < HD; d++) oo[d] = 0;
-          for (int j = 0; j <= i; j++) {
-            const float *v = &qkv[j * 3 * D + 2 * D + hh * HD]; float w = sc[j] / sum;
-            for (int d = 0; d < HD; d++) oo[d] += w * v[d];
-          }
-        }
-      }
-      lin(b * 4 + 1, o.data(), t.data());
-      for (int i = 0; i < S * D; i++) x[i] += t[i];
-      layernorm(x.data(), h.data(), ln2g, ln2b, S);
-      lin(b * 4 + 2, h.data(), f.data());
-      #pragma omp parallel for schedule(static)
-      for (int i = 0; i < S * 4 * D; i++) { float u = f[i]; f[i] = 0.5f * u * (1.0f + std::tanh(0.7978845608028654f * (u + 0.044715f * u * u * u))); }
-      lin(b * 4 + 3, f.data(), t.data());
-      for (int i = 0; i < S * D; i++) x[i] += t[i];
-    }
-    double th = now();
-    layernorm(&x[p * D], h.data(), &P[NL * 4 * D], &P[NL * 4 * D + D], 1);
-    #pragma omp parallel for schedule(static)
-    for (int k = 0; k < V; k++) { const float *w = &head[(size_t)k * D]; float s = 0; for (int d = 0; d < D; d++) s += w[d] * h[d]; lg[k] = s; }
-    hsum += now() - th;
-  };
-
-  if (std::string(argv[3]) == "--gen") {
-    // 생성: 표준입력 토큰 뒤로 N 개. 창은 최근 S 토큰이고 위치는 창 안에서 0부터 센다.
-    int N = argc > 4 ? atoi(argv[4]) : 20, topk = argc > 5 ? atoi(argv[5]) : 40;
-    float temp = argc > 6 ? (float)atof(argv[6]) : 0.8f; unsigned seed = argc > 7 ? (unsigned)atoi(argv[7]) : 1234u;
-    std::mt19937 rng(seed);
-    std::vector<int> ids; int v;
-    while (std::cin >> v) if (v >= 0 && v < V) ids.push_back(v);
-    if (ids.empty()) { fprintf(stderr, "입력 토큰 없음\n"); return 2; }
-    double tg = now();
-    for (int g = 0; g < N; g++) {
-      int n = ids.size(), st = std::max(0, n - S), p = n - st - 1;
-      std::fill(x.begin(), x.end(), 0.0f);
-      for (int i = st; i < n; i++) for (int d = 0; d < D; d++)
-        x[(i - st) * D + d] = head[(size_t)ids[i] * D + d] + wpe[(size_t)(i - st) * D + d];
-      run_window(p);
-      int next;
-      if (topk <= 1) { next = std::max_element(lg.begin(), lg.end()) - lg.begin(); }
-      else {
-        std::vector<int> idx(V); for (int k = 0; k < V; k++) idx[k] = k;
-        std::partial_sort(idx.begin(), idx.begin() + topk, idx.end(), [&](int a, int b) { return lg[a] > lg[b]; });
-        std::vector<double> pr(topk); double mx = lg[idx[0]];
-        for (int k = 0; k < topk; k++) pr[k] = std::exp((lg[idx[k]] - mx) / temp);
-        std::discrete_distribution<int> dd(pr.begin(), pr.end()); next = idx[dd(rng)];
-      }
-      ids.push_back(next);
-      printf("%d\n", next); fflush(stdout);
-    }
-    fprintf(stderr, "생성 %d 토큰, 토큰당 %.0f ms\n", N, (now() - tg) / N);
-  } else {
-    double tsum = 0;
-    for (int ai = 3; ai < argc; ai++) {
-      readf(argv[ai], x.data(), S * D * 4);
-      double ts = now();
-      run_window(S - 1);
-      int best = 0; for (int k = 1; k < V; k++) if (lg[k] > lg[best]) best = k;
-      double ms = now() - ts; tsum += ms;
-      printf("%s top1=%d %.1f ms\n", argv[ai], best, ms);
-      std::string of = std::string(argv[ai]) + ".logits";
-      FILE *fp = fopen(of.c_str(), "wb"); fwrite(lg.data(), 4, V, fp); fclose(fp);
-    }
-    int n = argc - 3; double lsum = 0, fsum = 0;
-    for (int i = 0; i < NLAYER; i++) (L[i].run ? lsum : fsum) += L[i].ms;
-    printf("창당 평균 %.1f ms = VTA 층 %.1f ms + float 층 %.1f ms + head %.1f ms + 나머지(LN·어텐션·GELU) %.1f ms\n",
-           tsum / n, lsum / n, fsum / n, hsum / n, (tsum - lsum - fsum - hsum) / n);
-  }
-  for (int i = 0; i < NLAYER; i++) if (L[i].dest && !L[i].stream) L[i].dest();
+@BODY@  for (int i = 0; i < NLAYER; i++) if (L[i].dest && !L[i].stream) L[i].dest();
 #ifdef USE_VTA
   destroyVTARuntime();
 #endif
@@ -285,13 +396,15 @@ int main(int argc, char **argv) {
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="out"); ap.add_argument("--seq", type=int, default=32)
+    ap.add_argument("--kv", action="store_true", help="KV 캐시 실행기 gpt2_kv.cpp (S=1 번들용)")
     a = ap.parse_args()
     d = os.path.join(a.out, "glue"); os.makedirs(d, exist_ok=True)
     fp = os.path.join(a.out, "layers", "float.txt")
     floats = open(fp).read().split() if os.path.exists(fp) else []
-    with open(os.path.join(d, "gpt2_run.cpp"), "w") as f:
-        f.write(cpp(a.seq, frozenset(floats)))
-    print("ok", d, "float 층:", " ".join(floats) or "없음")
+    name, seq = ("gpt2_kv.cpp", 1) if a.kv else ("gpt2_run.cpp", a.seq)
+    with open(os.path.join(d, name), "w", encoding="utf-8", newline="\n") as f:
+        f.write(cpp(seq, frozenset(floats), a.kv))
+    print("ok", os.path.join(d, name), "float 층:", " ".join(floats) or "없음")
 
 
 if __name__ == "__main__":
