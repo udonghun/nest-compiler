@@ -1,7 +1,7 @@
 # GPT-2 보드 성능 개선 기록
 
-성능이 나아질 때마다 **무엇을 했고, 왜 빨라졌고, 결과가 그대로인지**를 한 항목씩 적는다.
-가장 최근 항목이 아래에 온다. 수치는 전부 ZCU102 보드 VTA 실측(fork Actions `gpt2-board`)이다.
+성능이 나아질 때마다 한 항목씩 적는다. 항목마다 **찾은 것 → 왜 이 방식인가 → 코드 수정 → 결과**
+순서다. 가장 최근 항목이 아래에 온다. 수치는 전부 ZCU102 보드 VTA 실측(fork Actions `gpt2-board`)이다.
 
 **기준:** 정확도는 그대로여야 한다. VTA 를 바꾼 단계는 원래 런타임과 **logits 비트 일치**로,
 ARM 쪽 계산을 바꾼 단계는 **HF fp32 와의 top-1 일치 수**로 확인한다.
@@ -19,6 +19,38 @@ ARM 쪽 계산을 바꾼 단계는 **HF fp32 와의 top-1 일치 수**로 확인
 "KV 토큰당" 에는 lm_head 가 빠져 있다(시험 입력은 창 끝에서만 head 를 계산). 문장 생성 때는
 토큰마다 head(ARM float, 약 43 ms)가 더해진다.
 
+## 공통: 런타임을 어떻게 고치나
+
+VTA 런타임 소스는 `vta/vtalib`(서브모듈 SOTA-PNU/vta_lib)의 `lib/Bundle/VTABundle.cpp` 이고, 보드에는
+`~/nest-compiler-sota/build_aarch64_multi/vta/vtalib/libVTABundle.a` 로 미리 빌드돼 있다.
+
+**왜 사본을 패치하나.** 보드 라이브러리를 직접 바꾸면 ResNet 기준값(장당 91.6 ms, 확신도 0.478113)과
+두 test-board CI 가 같이 바뀐다. 성과가 확인되기 전에는 GPT-2 실행기에만 적용하고 싶었다.
+그래서 이 저장소의 `ci/patch_*.py` 방식(상류를 손으로 고치지 않고 매번 스크립트로 적용)을 따랐다.
+
+- `donghunyu/gpt2/rt_patch.py` — `VTABundle.cpp` 사본에 변경을 넣는다. 찾는 문자열이 정확히 한 번
+  나오지 않으면 멈춘다(상류가 바뀌면 조용히 틀리지 않게).
+- `board-gpt2.sh --min-tile N` — 보드 빌드의 `flags.make` 에서 플래그·정의·include 를 그대로 읽어
+  사본을 컴파일하고, `libVTABundle.a` 사본의 같은 이름 오브젝트를 바꿔 넣은 뒤 실행기를 다시 링크한다.
+  층 번들 오브젝트(.o)는 원래 것과 같다 — 런타임만 다르다.
+
+```sh
+FM=$(find "$BUILD" -path '*VTABundle.dir/flags.make' | head -1)
+RFLAGS=$(sed -n 's/^CXX_FLAGS = //p' "$FM")
+RDEFS=$(sed -n 's/^CXX_DEFINES = //p' "$FM" | grep -oE -- '-D(VTA|NESTC|DMLC|GLOW_WITH)[A-Za-z0-9_]*(=[^ ]*)?' | tr '\n' ' ')
+RINCS=$(sed -n 's/^CXX_INCLUDES = //p' "$FM")
+python3 rt_patch.py "$MINT" "$V/lib/Bundle/VTABundle.cpp" rt/VTABundle.cpp
+( cd rt && c++ $RFLAGS $RDEFS $RINCS -w -c VTABundle.cpp -o VTABundle.cpp.o \
+       && cp "$LIB_BUNDLE" libVTABundle.a && ar r libVTABundle.a VTABundle.cpp.o )
+relink layers  gpt2_run gpt2_run_t rt/libVTABundle.a     # 창 단위
+relink layers1 gpt2_kv  gpt2_kv_t  rt/libVTABundle.a     # KV 캐시
+```
+
+**왜 비트 일치로 보나.** VTA 는 int8 곱·int32 누산이라 계산 순서가 바뀌어도 값이 같아야 한다.
+같은 입력을 원래 런타임 실행기와 패치 실행기로 돌려 `.logits` 파일을 `cmp` 로 비교한다. 하나라도
+다르면 패치가 틀린 것이다(1단계에서 실제로 이것으로 버그를 잡았다). 이 비교를 위해 실행기에
+층 종류별 시간 출력(`kind_report`, qkv/proj/fc/fc2)도 넣었다(371000d).
+
 ---
 
 ## 0. 출발점 — KV 캐시 (2026-12-12, ff1872d)
@@ -26,47 +58,168 @@ ARM 쪽 계산을 바꾼 단계는 **HF fp32 와의 top-1 일치 수**로 확인
 - small: 생성 토큰당 0.26 s (head 포함), VTA 층 202 ms / 토큰.
 - 층 종류별(토큰당): qkv 52.6, proj 19.3, fc 65.3, fc2 64.4 ms. 가중치 크기 비(3:1:4:4)와 대체로 비례.
 - VTA 가 가중치 80 MB 를 202 ms 에 읽는다 → **약 400 MB/s**. 128비트 버스(`VTA_LOG_BUS_WIDTH=7`)치고 낮다.
+- 창(32토큰)이 KV(1토큰)의 2.5배뿐이라 "가중치 읽기만 문제" 라고 봤는데, 런타임 코드를 읽어 보니
+  계산 자체도 부풀려져 있었다(1단계).
 
 ## 1. 최소 출력 타일 7 → 1 (371000d, d462a9a · run 48810140755)
 
-**찾은 것.** VTA 런타임 `vta_lib/lib/Bundle/VTABundle.cpp` 의 `conv_kernel` 은 출력 타일이
-7x7 보다 작으면 7x7 로 채워 계산한다(`#define MIN_W_SIZE 7`, `MIN_H_SIZE 7`). GPT-2 의 Linear 는
-1x1 Conv 이고 출력 타일이 1x32(창) 또는 1x1(KV) 이라, VTA 가 실제 행의 **7배(창)·49배(KV)** 를
-계산하고 있었다.
+**찾은 것.** `conv_kernel` 은 출력 타일이 7x7 보다 작으면 7x7 로 채워 계산한다.
 
-**한 일.** 보드 빌드와 같은 플래그(`build_aarch64_multi/.../VTABundle.dir/flags.make`)로
-`VTABundle.cpp` 사본을 컴파일하되 이 두 값만 1 로 바꿔, `libVTABundle.a` 사본에 넣고 GPT-2 실행기를
-다시 링크했다. 보드의 원래 라이브러리와 ResNet 은 건드리지 않는다.
+```cpp
+#define MIN_W_SIZE 7
+#define MIN_H_SIZE 7
+...
+    if (resizedOutTileH < MIN_H_SIZE) { outDummyH = MIN_H_SIZE - resizedOutTileH; resizedOutTileH = MIN_H_SIZE; ... }
+    if (resizedOutTileW < MIN_W_SIZE) { outDummyW = MIN_W_SIZE - resizedOutTileW; resizedOutTileW = MIN_W_SIZE; ... }
+```
+
+GPT-2 의 Linear 는 번들에서 `convolution_wo_tr(..., N=1, H=1, W=32 또는 1, ...)` 인 1x1 Conv 라
+출력 타일이 1x32(창) 또는 1x1(KV) 이다. VTA 가 실제 행의 **7배(창)·49배(KV)** 를 계산하고 있었다.
+GEMM 명령의 uop 반복이 `타일 높이 x 타일 너비 x 필터 블록 수` 라서 계산 시간이 그대로 늘어난다.
+
+**왜 이 방식인가.**
+- 7x7 은 이미지 Conv(ResNet 등)를 기준으로 잡은 값으로 보인다. 패딩의 목적은 GEMM 파이프라인에서
+  같은 누산 칸을 너무 가까이 다시 쓰지 않게(읽기-쓰기 충돌) 하는 것으로 추정했다. 그런데 1x1 Conv 의
+  uop 반복(`gemmop_1x1`)은 안쪽에서 **필터 블록**을 돌므로 타일이 1x1 이어도 연속한 연산의 누산 칸이
+  서로 다르다(필터 블록이 48 개 이상). 그래서 패딩 없이도 안전하다고 봤고, 비트 일치로 확인했다.
+- 다른 선택지: 번들을 H=7 로 만들기(입력을 7행으로 늘림) — 같은 낭비가 그대로 남는다. 버림.
+
+**코드 수정** (`rt_patch.py`)
+
+```python
+rep("#define MIN_W_SIZE 7\n", f"#define MIN_W_SIZE {mint}\n")
+rep("#define MIN_H_SIZE 7\n", f"#define MIN_H_SIZE {mint}\n")
+```
 
 **결과.** KV 202 → 141 ms(VTA), 비트 일치 20/20. 창 단위 507 → 244 ms 였지만
-**logits 가 0/120 불일치** — 다음 단계의 버그가 드러났다.
+**logits 가 0/120 불일치** — 숨어 있던 버그가 드러났다(2단계).
 
 ## 2. 누산기(ACC)에 bias 자리 남기기 (c94fe53 · run 48813036336)
 
-**원인.** `conv_kernel` 은 한 번에 맡는 필터 블록 수를 `nFilterinLoop <= ACC(2048)/타일` 로 잡고,
-누산 영역 `타일 x nFilterinLoop` 칸 **바로 뒤에** bias 를 `nFilterinLoop` 칸 올린다.
-타일이 1x32, 출력 3072 채널(fc)이면 32 x 64 = 2048 칸으로 ACC 가 꽉 차고 bias 64 칸이 범위를 넘는다.
-7x7 패딩일 때는 우연히 남는 칸이 있어 드러나지 않았다.
+**원인.** `conv_kernel` 은 한 번에 맡는 필터 블록 수 `nFilterinLoop` 를 누산기 크기로 제한하고,
+누산 영역 바로 뒤에 bias 를 올린다.
 
-**한 일.** 상한을 `ACC/(타일+1)` 로 바꿨다(`donghunyu/gpt2/rt_patch.py`). 7x7 이상 타일에서는
-대부분 같은 값이 나온다.
+```cpp
+  nFilterinLoop = min(nFilterinLoop, ACC_MEM_ENTRY / nVirtualThread /
+                                     max(resizedOutTileH, MIN_H_SIZE) / max(resizedOutTileW, MIN_W_SIZE));
+  ...
+  uint32_t sram_offset = outputSramBaseAddr + resizedOutTileH * resizedOutTileW * nFilterinLoop;  // bias 자리
+  VTALoadBuffer2D(vtaCmdH, vta_bias_buf, ..., nFilterinLoop, 1, ..., sram_offset, 3);
+```
+
+타일 1x32, 출력 3072 채널(fc, 필터 블록 192개)이면 `nFilterinLoop = 2048/32 = 64` →
+누산 32 x 64 = 2048 칸으로 ACC(2048칸)가 꽉 차고, bias 64 칸이 **범위 밖**(2048~2111)에 쓰인다.
+7x7 패딩일 때는 `2048/224 = 9` 라 9 x 224 + 9 = 2025 로 우연히 들어갔다. KV(1x1 타일)는
+192 + 192 = 384 칸이라 문제가 없었다 — 그래서 KV 만 비트 일치했다.
+
+**왜 이 방식인가.** 필요한 칸은 `타일 x n + n = n x (타일+1)` 이므로 상한을 `ACC/(타일+1)` 로 바꾸면
+모든 타일에서 수학적으로 맞다. bias 를 다른 곳(예: 고정 위치)에 두는 방법도 있지만 누산 배치와 ALU
+명령까지 바꿔야 한다. 한 줄 수정이 가장 작고, 7x7 이상 타일(ResNet)에서는 대부분 같은 값이 나온다
+(예: 7x7, 512채널 → 둘 다 32).
+
+**코드 수정** (`rt_patch.py`)
+
+```diff
+   nFilterinLoop = min(nFilterinLoop, ACC_MEM_ENTRY / nVirtualThread /
+-                                         max(resizedOutTileH, (uint32_t)MIN_H_SIZE) /
+-                                         max(resizedOutTileW, (uint32_t)MIN_W_SIZE));
++                                         (max(resizedOutTileH, (uint32_t)MIN_H_SIZE) *
++                                          max(resizedOutTileW, (uint32_t)MIN_W_SIZE) + 1));
+```
 
 **결과.** 창 단위 VTA 507 → **236 ms**(2.15배), KV 202 → **143 ms**(1.41배).
 원래 런타임과 logits 비트 일치 **120/120, 20/20**.
 
 ## 3. 1x1 전용 경로 — 가중치를 이어서 읽기 (cf96f00 · run 48816358107)
 
-**찾은 것.** `conv_kernel` 은 입력 채널 블록(16채널) 하나마다 가중치를 필터 블록 수만큼
-**256 B 씩 띄엄띄엄**(보폭 = 입력 채널 수 x 16 B) 읽는다. VTA 읽기 명령 한 줄이 256 B 라
-요청마다 드는 지연이 대역폭을 갉아먹는다. 2단계 뒤에도 KV 는 약 560 MB/s 였다.
+**찾은 것.** 2단계 뒤 KV 의 VTA 층은 가중치 80 MB 를 143 ms 에 읽는다(약 560 MB/s). 계산(GEMM)은
+이제 작으니 읽기 방식이 병목이다. `conv_kernel` 은 입력 채널 블록마다 가중치를 이렇게 읽는다.
 
-**한 일.** `conv_fc` 를 새로 넣었다(`rt_patch.py`, 1x1·stride 1·패딩 0·타일 하나인 층만).
-- 필터 블록 nfl(≤16)개의 입력 채널 kc 블록을 **한 번에** 읽는다. 가중치 배치 `[출력/16][입력/16][16][16]`
-  에서 한 필터 블록의 채널들은 이어져 있어 읽기 한 줄이 kc x 256 B(예: 768 채널 → 12 KB)가 된다.
-- GEMM 은 uop 반복으로 채널을 돈다: 바깥 kc(입력 +T, 가중치 +1), 안쪽 nfl(누산 +T, 가중치 +kc), uop T 개.
-- 같은 누산 칸을 다시 쓰기까지 nfl x T ≥ 16 번이 지나도록 골라 GEMM 파이프라인 충돌을 피한다.
-- 의존성 토큰(load↔compute↔store) 순서는 원래 `conv_kernel` 과 같다.
-- 환경변수 `NESTC_VTA_FC=1` 일 때만 쓴다(같은 실행기로 전후 비교).
+```cpp
+  for (channelIdx = 0; channelIdx < numInputChannel / 16; channelIdx++) {
+    ...
+    VTALoadBuffer2D(vtaCmdH, vta_filter_buf, filter_offset,
+                    KH * KW,                         // 한 줄 = 블록 1개 = 256 B
+                    nFilterinLoop,                   // 줄 수 = 필터 블록 수
+                    KH * KW * numInputChannel / 16,  // 줄 사이 보폭 = 입력 채널 블록 수
+                    0, 0, 0, 0, weightSramBaseAddr, 1);
+    ... GEMM 한 번 ...
+  }
+```
+
+가중치 배치는 `[출력/16][입력/16][16][16]` 이라 한 필터 블록의 입력 채널들은 **이어져** 있는데,
+채널 블록 하나씩만 가져가니 256 B 짜리 요청이 띄엄띄엄 이어진다. 요청마다 드는 지연(AXI 왕복)이
+256 B 전송 시간과 비슷해 대역폭의 1/3 정도만 쓴다.
+
+**왜 이 방식인가.**
+- 한 필터 블록의 채널을 **여러 블록씩 한 줄로** 읽으면 줄 하나가 kc x 256 B(768 채널이면 12 KB)가
+  된다. 요청 수가 kc 분의 1 로 줄어 지연이 묻힌다.
+- 다른 선택지 1: **컴파일러(VTASave)에서 가중치 배치를 바꾸기.** 번들과 가중치 파일이 달라져
+  ResNet 등 다른 모델 번들과 호환이 깨지고 컴파일러 빌드도 다시 해야 한다. 배치는 그대로 두고
+  읽는 방식만 바꾸는 쪽이 범위가 작다. 버림.
+- 다른 선택지 2: **가상 스레드 2개(`nVirtualThread=2`).** 읽기와 계산을 겹치지만 256 B 요청 문제는
+  그대로다. 버림(4단계의 이중 버퍼는 연속 읽기 위에 얹는 것).
+- 다른 선택지 3: **ARM NEON 으로 int8 GEMV.** 빠를 수 있지만 이 과제의 목표가 VTA 에서 돌리는
+  것이라 버림.
+- `conv_kernel` 을 고치지 않고 **새 함수**로 둔 이유: 3x3 등 다른 Conv 와 ResNet 경로를 건드리지
+  않고, 환경변수 하나로 켜고 끄며 같은 실행기로 비교하려고.
+
+**크기를 고른 방법.** SRAM 칸 수는 보드 설정에서 나온다: 입력 2^15 B / 16 B = 2048, 가중치
+2^18 B / 256 B = 1024, 누산 2^17 B / 64 B = 2048 칸.
+- nfl(한 번에 맡는 필터 블록) = 출력 블록 수의 약수 중 16 이하에서 가장 큰 값, `nfl x (T+1) <= 2048`
+  (T = 타일 행 수, bias 자리 포함).
+- kc(한 번에 읽는 입력 채널 블록) = 입력 블록 수의 약수 중 `nfl x kc <= 1024`, `kc x T <= 2048` 인 가장 큰 값.
+  예: KV(T=1), 768 채널 → nfl 16, kc 48(전부, 한 줄 12 KB). fc2(3072 채널) → kc 64(16 KB).
+- 같은 누산 칸을 다시 쓰기까지 `nfl x T >= 16` 번이 지나게 한다(파이프라인 충돌 방지). 못 맞추면
+  원래 `conv_kernel` 로 돌아간다.
+
+**코드 수정** (`rt_patch.py` 가 `convolution_wo_tr` 앞에 넣는 코드, 핵심만)
+
+```cpp
+// GEMM uop: 바깥 kc(입력 +T, 가중치 +1), 안쪽 nfl(누산 +T, 가중치 +kc), uop T 개(누산·입력 +1)
+static int gemmop_fc(void *param, VTACommandHandle cmdh) {
+  FcGemmCtx *c = (FcGemmCtx *)param;
+  VTAUopLoopBegin(cmdh, c->kc, 0, c->T, 1);
+  VTAUopLoopBegin(cmdh, c->nfl, c->T, 0, c->kc);
+  for (uint32_t p = 0; p < c->T; p++) VTAUopPush(cmdh, 0, 0, p, c->ib + p, c->wb, 0, 0, 0);
+  VTAUopLoopEnd(cmdh); VTAUopLoopEnd(cmdh);
+  return 0;
+}
+
+static bool conv_fc(...) {
+  ... nfl, kc 고르기 ...
+  for (fg = 0; fg < FB / nfl; fg++) {                     // 필터 묶음
+    누산 리셋; VTADepPush(cmd, 2, 1);
+    for (cg = 0; cg < CB / kc; cg++) {                    // 입력 채널 묶음
+      VTADepPop(cmd, 2, 1);
+      VTALoadBuffer2D(cmd, inp, cg * kc * T, kc * T, 1, kc * T, 0, 0, 0, 0, ib, 2);   // 입력: 이어진 kc*T 칸
+      VTALoadBuffer2D(cmd, wgt, fg * nfl * CB + cg * kc,
+                      kc,   // 한 줄 = kc 블록 (이어져 있음)
+                      nfl,  // 줄 수 = 필터 블록
+                      CB,   // 보폭 = 필터 블록 하나의 채널 블록 수
+                      0, 0, 0, 0, wb, 1);
+      VTADepPush(cmd, 1, 2); VTADepPop(cmd, 1, 2);
+      GEMM(gemmop_fc); VTADepPush(cmd, 2, 1);
+    }
+    VTADepPop(cmd, 2, 1);
+    bias 더하기 → shift → max(-128) → min(127)   // conv_kernel 과 같은 ALU 순서
+    VTADepPush(cmd, 2, 3); VTADepPop(cmd, 2, 3);
+    nfl 개 저장; VTADepPush(cmd, 3, 2); VTADepPop(cmd, 3, 2);
+  }
+}
+```
+
+`convolution_wo_tr` 에서는 타일 수를 계산한 바로 뒤에 조건이 맞으면 이 경로로 보낸다.
+
+```cpp
+  if (fc_mode() && KH == 1 && KW == 1 && stride_size == 1 && pad_size == 0 && N == 1 && nTileH == 1 && nTileW == 1 &&
+      conv_fc(input, kernel, bias, output, C, KN, out_h, out_w, doRelu, doBias, shift, vtaCmdH, idEVTA, fc_mode())) {
+    VTASynchronize(vtaCmdH, 1 << 31);
+    return 0;
+  }
+```
+
+uop 커널은 원래 코드처럼 문맥(크기·주소)별로 핸들을 캐시해 같은 커널을 다시 만들지 않는다(`fc_uop`).
 
 **결과.**
 
@@ -78,17 +231,80 @@ ARM 쪽 계산을 바꾼 단계는 **HF fp32 와의 top-1 일치 수**로 확인
 | 원래 런타임과 비트 일치 | 120/120, 20/20 | **120/120, 20/20** |
 
 출발점 대비 KV 의 VTA 층이 **202 → 53 ms (3.8배)**. 가중치 읽기 속도가 약 1.5~1.7 GB/s 가 됐다.
-oops 0, CMA 누수 없음.
+oops 0, CMA 누수 없음. proj(가장 작은 층, 0.6 MB)는 약 1 GB/s 로 낮은데, 층 호출마다 드는 고정
+비용(명령 생성, 동기화, 입력 변환)이 상대적으로 커서다.
 
 **이제 남은 병목.** 문장 생성 한 토큰 ≈ VTA 53 + **lm_head 43**(ARM float, wte 154 MB 를 읽음)
 + float 층 5 + 나머지 4 ms. 창 단위는 ARM float 층 두 개(l4_fc, l7_fc2)가 168 ms 로 VTA 보다 크다.
 
 ## 4. int8 lm_head, 이중 버퍼 (fdaa865 · run 48820141302, 측정 중)
 
-- **int8 lm_head:** wte 를 행마다 스케일(max|w|/127)로 int8 로 바꾸고, 입력은 int16, int32 누산.
-  읽을 메모리가 154 MB → 39 MB. `GPT2_HEAD=f32` 이면 원래 float. 정확도는 HF top-1 로 본다.
-- **이중 버퍼(`NESTC_VTA_FC=2`):** 입력·가중치 SRAM 을 반씩 나눠 번갈아 쓰고, 다음 묶음을
-  앞 묶음의 GEMM·ALU·저장과 겹쳐 읽는다.
+### 4-a. int8 lm_head (ARM)
+
+**왜.** 3단계 뒤 생성 한 토큰에서 lm_head(50257 x 768 float, 154 MB 읽기)가 43 ms 로 VTA 층(53 ms)
+만큼 크다. ARM 의 메모리 읽기 속도(약 3.5 GB/s)에 묶여 있으니 읽을 바이트를 줄여야 한다.
+
+**왜 이 방식인가.**
+- **VTA 로 보내기:** int8 38.6 MB 를 약 1.6 GB/s 로 읽으면 약 25 ms. CMA 도 그만큼 더 써야 하고
+  (medium 은 이미 스트리밍 중) R8 스케일 보정도 따로 해야 한다. ARM int8 은 같은 38.6 MB 를 약 3.5 GB/s 로
+  읽어 약 11 ms 가 예상된다. ARM 이 더 빠르고 간단해 ARM 으로.
+- **fp16:** 77 MB 라 절반만 준다. int8 이 4분의 1.
+- **행마다 스케일(max|w|/127):** 단어마다 임베딩 크기가 달라 텐서 하나의 스케일은 작은 행을 뭉갠다.
+- **입력은 int16:** 입력까지 int8 로 하면 오차가 커진다. int16(최대 16383)이면 입력 오차는 무시할 만하고,
+  `127 x 16383 x D` 가 int32 를 넘지 않게 한계를 둔다(D=1024 까지 안전).
+- 임베딩(토큰 → 벡터)은 원래 float wte 를 그대로 쓴다. 바뀌는 것은 마지막 점수 계산뿐이다.
+- `GPT2_HEAD=f32` 이면 원래 float. VTA 비트 대조는 이 설정으로 하고, int8 head 는 HF top-1 로 따로 본다.
+
+**코드 수정** (`gen_glue.py` 템플릿, 두 실행기 공통)
+
+```cpp
+static void head_prep(const float *head) {        // 시작할 때 한 번: wte -> int8 + 행 스케일
+  ...
+  for (int k = 0; k < V; k++) {
+    float m = max|w[k][:]|, sc = m > 0 ? m / 127 : 1; HS[k] = sc;
+    for (int d = 0; d < D; d++) HQ[k * D + d] = (int8_t)lrint(w[k][d] / sc);
+  }
+}
+static void head_logits(const float *head, const float *h, float *lg) {
+  const int LIM = std::min(16383, (int)(2147483647.0 / (127.0 * D)));
+  float sh = max|h| / LIM;  int16_t hq[d] = lrint(h[d] / sh);
+  #pragma omp parallel for schedule(static)
+  for (int k = 0; k < V; k++) {
+    int32_t acc = 0; for (int d = 0; d < D; d++) acc += (int32_t)HQ[k * D + d] * hq[d];
+    lg[k] = acc * HS[k] * sh;
+  }
+}
+```
+
+원래 두 곳에 있던 float 루프(`for k: s += w[d] * h[d]`)는 `head_logits(...)` 호출로 바꿨다.
+
+### 4-b. 이중 버퍼 (`NESTC_VTA_FC=2`)
+
+**왜.** 3단계는 버퍼가 한 벌이라 "읽기 → GEMM → 읽기" 가 차례로 돈다. 특히 KV 에서는 768 채널이
+한 번에 다 읽혀서(kc = 48) 필터 묶음마다 읽기 → GEMM → ALU → 저장이 끝나야 다음 읽기를 시작한다.
+
+**왜 이 방식인가.** 입력·가중치 SRAM 을 반으로 나눠 번갈아 쓰고, compute → load 빈 칸 토큰을 2개로
+시작하면 다음 묶음 읽기가 앞 묶음의 GEMM·ALU·저장과 겹친다. 원래 런타임의 가상 스레드와 같은
+원리지만, 연속 읽기(3단계) 위에 얹는다. 가중치 칸이 반(512)이 되므로 kc 는 절반 정도로 줄어든다
+(768 채널이면 24 블록 = 6 KB 줄).
+
+**코드 수정** (`conv_fc` 에 버퍼 수 nb 인자)
+
+```cpp
+  const uint32_t ACC = 2048, INP = 2048 / nb, WGT = 1024 / nb;
+  ...
+    if (nb == 1 || fg == 0) for (i = 0; i < nb; i++) VTADepPush(cmd, 2, 1);   // 빈 칸 토큰 nb 개
+    for (cg ...; step++) {
+      ib = (step % nb) * INP; wb = (step % nb) * WGT;                         // 칸 번갈아
+      ... 읽기·GEMM 은 같고 SRAM 시작 주소만 ib, wb ...
+    }
+    if (nb == 1) VTADepPop(cmd, 2, 1);
+  ...
+  if (nb == 2) { VTADepPop(cmd, 2, 1); VTADepPop(cmd, 2, 1); }                // 남은 토큰 회수
+```
+
+런타임의 `DepPush`·`DepPop` 은 같은 방향 토큰이 겹치면 NOOP 명령을 넣어 처리한다
+(`include/zcu102/dat_queue.h`), 그래서 토큰 2개로 시작해도 안전하다.
 
 ---
 
@@ -99,4 +315,5 @@ gpt2-board 워크플로 → Run workflow → 브랜치 gpt2-perf, model gpt2, mi
 ```
 
 보드 로그에서 `최소 타일 ... (실험)` 아래 줄과 `logits 비트 일치` 를 본다. 런타임 패치는
-`donghunyu/gpt2/rt_patch.py`, 빌드·대조는 `board-gpt2.sh` 의 `--min-tile` 부분이다.
+`donghunyu/gpt2/rt_patch.py`, 빌드·대조는 `board-gpt2.sh` 의 `--min-tile` 부분, int8 head 는
+`gen_glue.py` 의 `head_prep`·`head_logits` 다.
