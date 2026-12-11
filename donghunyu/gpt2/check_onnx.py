@@ -10,6 +10,7 @@ import numpy as np
 import onnx, onnxruntime as ort, torch
 from onnxsim import simplify
 from transformers import GPT2LMHeadModel, GPT2TokenizerFast
+from gpt2cfg import MODEL
 
 TEXT = (
     "The quick brown fox jumps over the lazy dog. Machine learning compilers translate "
@@ -42,7 +43,7 @@ def main():
           [(o.name, [d.dim_value for d in o.type.tensor_type.shape.dim]) for o in m.graph.output])
 
     tok = GPT2TokenizerFast.from_pretrained("gpt2")
-    hf = GPT2LMHeadModel.from_pretrained("gpt2", attn_implementation="eager").eval()
+    hf = GPT2LMHeadModel.from_pretrained(MODEL, attn_implementation="eager").eval()
     wte = np.load(os.path.join(a.out, "wte.npy")); wpe = np.load(os.path.join(a.out, "wpe.npy"))
     sess = ort.InferenceSession(dst, providers=["CPUExecutionProvider"])
 

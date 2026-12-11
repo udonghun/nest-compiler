@@ -1,10 +1,14 @@
 """서버 검증: (1) gpt2_chat.py 토크나이저 == HF 토크나이저, (2) 실행기 --gen greedy == HF greedy.
 사용: python check_gen.py <실행기 번들 폴더, 예: out/float> [생성 토큰 수]
 """
+from gpt2cfg import MODEL
 import glob, os, subprocess, sys
+from gpt2cfg import MODEL
 import torch
-from transformers import GPT2LMHeadModel, GPT2TokenizerFast
-from gpt2_chat import Tok
+from transformers from gpt2cfg import MODEL
+import GPT2LMHeadModel, GPT2TokenizerFast
+from gpt2_chat from gpt2cfg import MODEL
+import Tok
 
 B = sys.argv[1]; N = int(sys.argv[2]) if len(sys.argv) > 2 else 20
 tokdir = os.path.dirname(glob.glob(os.path.expanduser("~/.cache/huggingface/hub/models--gpt2/snapshots/*/vocab.json"))[0])
@@ -14,7 +18,7 @@ texts = ["Hello, world!", "The meaning of life is", "I don't think it's 3.14 or 
 bad = [t for t in texts if mine.encode(t) != hf_tok(t)["input_ids"] or mine.decode(mine.encode(t)) != t]
 print(f"[토크나이저] {len(texts) - len(bad)}/{len(texts)} 일치", ("불일치: " + repr(bad)) if bad else "")
 
-hf = GPT2LMHeadModel.from_pretrained("gpt2").eval()
+hf = GPT2LMHeadModel.from_pretrained(MODEL).eval()
 for prompt in ["The meaning of life is", "Machine learning compilers"]:
     ids = hf_tok(prompt)["input_ids"]
     with torch.no_grad():

@@ -22,6 +22,7 @@ from onnx import helper, TensorProto, numpy_helper
 import torch
 from transformers import GPT2LMHeadModel, GPT2TokenizerFast
 from export_gpt2 import GPT2Nest
+from gpt2cfg import MODEL
 
 PAD_VOCAB = 50272
 
@@ -89,7 +90,7 @@ def main():
     a = ap.parse_args()
     d = os.path.join(a.out, "layers"); os.makedirs(d, exist_ok=True)
 
-    hf = GPT2LMHeadModel.from_pretrained("gpt2", attn_implementation="eager").eval()
+    hf = GPT2LMHeadModel.from_pretrained(MODEL, attn_implementation="eager").eval()
     tok = GPT2TokenizerFast.from_pretrained("gpt2")
     m = GPT2Nest(hf, a.seq).eval()
     L = layers_of(m)

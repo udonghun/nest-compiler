@@ -10,6 +10,13 @@ float 로 남길 층은 out/layers/float.txt 에 적는다(prep_vta.py --float).
 번들은 -bundle-api=dynamic 으로 만든다. 크기와 입출력 위치를 <층>_config 에서 읽는다.
 VTA 번들이면 -DUSE_VTA 로 빌드한다(<층>_load_module 로 가중치를 CMA 에 올림).
 
+CMA 상주/스트리밍: VTA 층 가중치는 앞에서부터 GPT2_RESIDENT_MB(환경변수, 기본 160) 까지만
+CMA 에 계속 올려 두고, 나머지 층은 실행할 때마다 올렸다가(load_module) 바로 내린다
+(destroy_module). small(int8 약 85 MB)은 전부 상주, medium(약 290 MB)은 CMA 256 MB 에
+다 들어가지 않으므로 일부를 스트리밍한다.
+
+크기는 gpt2cfg.py (환경변수 GPT2_MODEL) 를 따른다.
+
 사용: python gen_glue.py --out out [--seq 32]   -> out/glue/gpt2_run.cpp
 실행: gpt2_run <번들 폴더> <glue 폴더> <x.bin ...>        시험: x.bin 옆에 .logits 저장
       gpt2_run <번들 폴더> <glue 폴더> --gen N [topk temp seed]
@@ -17,8 +24,9 @@ VTA 번들이면 -DUSE_VTA 로 빌드한다(<층>_load_module 로 가중치를 C
             topk 1 이면 가장 높은 토큰만 고른다(greedy)
 """
 import argparse, os
+from gpt2cfg import NL, D, H, HD
 
-NL, D, H, HD, V = 12, 768, 12, 64, 50257
+V = 50257
 KINDS = (("qkv", D, 3 * D), ("proj", D, D), ("fc", D, 4 * D), ("fc2", 4 * D, D))
 
 
@@ -73,6 +81,7 @@ typedef int (*RunF)(uint8_t *, uint8_t *, uint8_t *);
 struct Layer {
   const char *name; RunF run; BundleConfig *cfg; void (*load)(uint8_t *); void (*dest)(); int K, N;
   uint8_t *c, *m, *a; size_t xoff, yoff; std::vector<float> s, t; double ms;
+  bool stream;  // true 면 실행할 때마다 CMA 에 올렸다 내린다
   std::vector<float> W, b;  // float 층: W[N*K], b[N]
 };
 static Layer L[] = {
@@ -112,7 +121,9 @@ static void lin(int li, const float *in, float *out) {
   // VTA(또는 CPU) 번들. R8: 입력은 s 로 나누고 출력은 t 를 곱한다.
   float *x = (float *)(l.m + l.xoff);
   for (int r = 0; r < S; r++) for (int k = 0; k < l.K; k++) x[r * l.K + k] = in[r * l.K + k] / l.s[k];
+  if (l.stream && l.load) l.load(l.c);
   int rc = l.run(l.c, l.m, l.a);
+  if (l.stream && l.dest) l.dest();
   if (rc != 0) fprintf(stderr, "  (경고) %s 반환 %d\n", l.name, rc);
   const float *y = (const float *)(l.m + l.yoff);
   for (int r = 0; r < S; r++) for (int n = 0; n < l.N; n++) out[r * l.N + n] = y[r * l.N + n] * l.t[n];
@@ -145,10 +156,12 @@ int main(int argc, char **argv) {
   initVTARuntime();
 #endif
   double t0 = now();
-  int nf = 0;
+  int nf = 0, nstream = 0;
+  const char *rmb = getenv("GPT2_RESIDENT_MB");
+  double budget = (rmb ? atof(rmb) : 160.0) * 1048576.0, used = 0, streamed = 0;
   for (int i = 0; i < NLAYER; i++) {
     Layer &l = L[i];
-    l.ms = 0;
+    l.ms = 0; l.stream = false;
     if (!l.run) {
       nf++;
       l.W.resize((size_t)l.N * l.K); l.b.resize(l.N);
@@ -159,12 +172,15 @@ int main(int argc, char **argv) {
     l.c = alloc(l.cfg->constantWeightVarsMemSize); l.m = alloc(l.cfg->mutableWeightVarsMemSize);
     l.a = alloc(l.cfg->activationsMemSize); l.xoff = symoff(l.cfg, "x"); l.yoff = symoff(l.cfg, "y");
     readf(dir + "/" + l.name + "/" + l.name + ".weights.bin", l.c, l.cfg->constantWeightVarsMemSize);
-    if (l.load) l.load(l.c);
+    double sz = (double)l.cfg->constantWeightVarsMemSize;
+    if (used + sz <= budget) { used += sz; if (l.load) l.load(l.c); }
+    else { l.stream = true; nstream++; streamed += sz; }
     l.s.resize(l.K); l.t.resize(l.N);
     if (fread(l.s.data(), 4, l.K, sf) != (size_t)l.K || fread(l.t.data(), 4, l.N, sf) != (size_t)l.N) { fprintf(stderr, "st.bin 짧음\n"); return 3; }
   }
   fclose(sf); if (ff) fclose(ff);
-  fprintf(stderr, "적재 %.0f ms (VTA 층 %d개, float 층 %d개)\n", now() - t0, NLAYER - nf, nf);
+  fprintf(stderr, "적재 %.0f ms (VTA 층 %d개, float 층 %d개, CMA 상주 %.0f MB, 스트리밍 %d개 %.0f MB)\n",
+          now() - t0, NLAYER - nf, nf, used / 1048576.0, nstream, streamed / 1048576.0);
 
   std::vector<float> x(S * D), h(S * D), qkv(S * 3 * D), o(S * D), t(S * D), f(S * 4 * D), lg(V);
   double hsum = 0;
@@ -184,7 +200,7 @@ int main(int argc, char **argv) {
           for (int j = 0; j <= i; j++) {
             const float *k = &qkv[j * 3 * D + D + hh * HD];
             float s = 0; for (int d = 0; d < HD; d++) s += q[d] * k[d];
-            sc[j] = s * 0.125f; if (sc[j] > mx) mx = sc[j];
+            sc[j] = s * (1.0f / std::sqrt((float)HD)); if (sc[j] > mx) mx = sc[j];
           }
           float sum = 0;
           for (int j = 0; j <= i; j++) { sc[j] = std::exp(sc[j] - mx); sum += sc[j]; }
@@ -257,7 +273,7 @@ int main(int argc, char **argv) {
     printf("창당 평균 %.1f ms = VTA 층 %.1f ms + float 층 %.1f ms + head %.1f ms + 나머지(LN·어텐션·GELU) %.1f ms\n",
            tsum / n, lsum / n, fsum / n, hsum / n, (tsum - lsum - fsum - hsum) / n);
   }
-  for (int i = 0; i < NLAYER; i++) if (L[i].dest) L[i].dest();
+  for (int i = 0; i < NLAYER; i++) if (L[i].dest && !L[i].stream) L[i].dest();
 #ifdef USE_VTA
   destroyVTARuntime();
 #endif

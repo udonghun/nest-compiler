@@ -9,6 +9,12 @@ on:
     # GPT-2 코드가 바뀔 때만 (문서 .md 는 제외)
     paths: ["donghunyu/gpt2/**", ".github/workflows/gpt2-board.yml", "!donghunyu/gpt2/**/*.md"]
   workflow_dispatch:
+    inputs:
+      model:
+        description: "모델 (gpt2 = small 124M, gpt2-medium = 355M)"
+        type: choice
+        options: ["gpt2", "gpt2-medium"]
+        default: "gpt2"
 
 permissions:
   contents: read
@@ -17,11 +23,14 @@ jobs:
   gpt2-vta:
     if: github.repository == 'udonghun/nest-compiler'
     runs-on: [self-hosted, linux, X64, zcu102]
-    timeout-minutes: 150
+    timeout-minutes: 240
     # 보드는 한 대다. 보드 작업은 같은 줄(zcu102-board)에 서서 하나씩 돌고, 취소하지 않는다.
     concurrency:
       group: zcu102-board
       cancel-in-progress: false
+    env:
+      # push 로 돌 때는 small. medium 은 Run workflow 에서 고른다.
+      GPT2_MODEL: ${{ inputs.model || 'gpt2' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,10 +38,10 @@ jobs:
       - name: 보드 접속 준비
         run: bash donghunyu/gpt2/ci/board.sh setup
       - name: 준비 (서버, 보정·R8)
-        timeout-minutes: 30
+        timeout-minutes: 60
         run: bash donghunyu/gpt2/ci/board.sh prep
       - name: VTA 번들 (서버)
-        timeout-minutes: 40
+        timeout-minutes: 60
         run: bash donghunyu/gpt2/ci/board.sh compile
       - name: int8 예상 정확도 (서버)
         timeout-minutes: 30
@@ -41,7 +50,7 @@ jobs:
         run: bash donghunyu/gpt2/ci/board.sh send
       # 이 단계부터 VTA 가 열린다. 취소하지 않는다.
       - name: 보드 실행 (VTA)
-        timeout-minutes: 60
+        timeout-minutes: 90
         run: bash donghunyu/gpt2/ci/board.sh run
       - name: 보드 정리
         if: always()

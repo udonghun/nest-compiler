@@ -12,10 +12,12 @@
 # 실행 중에 중단하지 않는다. VTA 가 열린 채 죽으면 CMA 가 반납되지 않아 재부팅해야 한다.
 set -euo pipefail
 
-DIR=; SRC=; BUILD=
+DIR=; SRC=; BUILD=; RES=160; CMA_MIN=150000
 while [ $# -gt 0 ]; do
   case "$1" in
     --dir) DIR=$2; shift 2 ;; --src) SRC=$2; shift 2 ;; --build) BUILD=$2; shift 2 ;;
+    --resident) RES=$2; shift 2 ;;   # VTA 가중치 CMA 상주 한도(MB). 넘는 층은 실행할 때마다 올렸다 내린다
+    --cma-min) CMA_MIN=$2; shift 2 ;;  # 실행 전 CmaFree 최소값(kB)
     *) echo "모르는 인자: $1" >&2; exit 2 ;;
   esac
 done
@@ -48,17 +50,19 @@ c++ "${CXXFLAGS[@]}" -fopenmp glue/gpt2_run.o layers/*/*.o -o gpt2_run \
 echo "   빌드 $(( $(date +%s) - t0 )) 초"
 
 # 페이지 캐시가 CMA 영역을 차지하면 CmaFree 가 바닥으로 보인다(12/11 실측 3,964 kB).
-# 실행 전에 비우고 잰다. 가중치 int8 약 85 MB + 명령 큐 약 45 MB 이므로 150 MB 를 요구한다.
+# 실행 전에 비우고 잰다. 상주 가중치(--resident, 최대 160 MB) + 명령 큐 약 45 MB 가 필요하다.
+export GPT2_RESIDENT_MB=$RES
+echo "$RES" > resident_mb   # gpt2_chat.py 가 읽는다
 cma() { awk '/^CmaFree/{print $2}' /proc/meminfo; }
 sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
 CMA=$(cma)
 echo "   CMA 여유 ${CMA} kB (실행 전)"
-[ "$CMA" -ge 150000 ] || { echo "== 중단  CMA 가 모자란다 (보드 재부팅 필요)"; exit 1; }
+[ "$CMA" -ge "$CMA_MIN" ] || { echo "== 중단  CMA 가 모자란다 (보드 재부팅 필요)"; exit 1; }
 
 N0=$(sudo dmesg | wc -l)
 echo "== 정확도 (VTA, 시험 창 $(ls inputs/x_*.bin | wc -l)개)"
 rm -f inputs/*.logits
-sudo OMP_NUM_THREADS=4 ./gpt2_run layers glue inputs/x_*.bin > run.log 2>&1 || true
+sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 ./gpt2_run layers glue inputs/x_*.bin > run.log 2>&1 || true
 sudo chown -R "$(id -u):$(id -g)" inputs run.log
 grep -E '^(적재|창당)' run.log || tail -20 run.log
 
@@ -67,8 +71,8 @@ echo "== 문장 이어 쓰기 데모 (VTA)"
 if [ -f demo.txt ]; then
   while IFS= read -r line; do
     [ -n "$line" ] || continue
-    { echo "### greedy: $line"; sudo OMP_NUM_THREADS=4 python3 gpt2_chat.py "$line" -n 30 --greedy
-      echo "### top-k 40, temp 0.8: $line"; sudo OMP_NUM_THREADS=4 python3 gpt2_chat.py "$line" -n 30 --seed 7
+    { echo "### greedy: $line"; sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 python3 gpt2_chat.py "$line" -n 30 --greedy
+      echo "### top-k 40, temp 0.8: $line"; sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 python3 gpt2_chat.py "$line" -n 30 --seed 7
     } >> demo.log 2>&1 || true
   done < demo.txt
 fi

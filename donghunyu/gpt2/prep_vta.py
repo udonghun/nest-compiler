@@ -20,7 +20,7 @@ from make_layers import layer_onnx, layers_of, calib_windows
 from sim_smooth import forward, Rec
 from check_onnx import TEXT
 
-NL, D = 12, 768
+from gpt2cfg import MODEL, NL, D
 
 
 def main():
@@ -38,7 +38,7 @@ def main():
         os.makedirs(os.path.join(a.out, sub), exist_ok=True)
 
     torch.manual_seed(0)
-    hf = GPT2LMHeadModel.from_pretrained("gpt2", attn_implementation="eager").eval()
+    hf = GPT2LMHeadModel.from_pretrained(MODEL, attn_implementation="eager").eval()
     tok = GPT2TokenizerFast.from_pretrained("gpt2")
     m = GPT2Nest(hf, S).eval(); tr = hf.transformer
     L = {n: (W.detach(), b.detach()) for n, W, b in layers_of(m)}

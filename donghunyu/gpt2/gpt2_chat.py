@@ -97,6 +97,10 @@ def generate(tok, ids, a):
 
 
 def _generate(tok, ids, a):
+    # CMA 상주 한도: board-gpt2.sh 가 모델 폴더에 남긴 값을 쓴다 (medium 은 일부 층을 스트리밍)
+    rf = os.path.join(HERE, "resident_mb")
+    if "GPT2_RESIDENT_MB" not in os.environ and os.path.exists(rf):
+        os.environ["GPT2_RESIDENT_MB"] = open(rf).read().strip()
     cmd = [os.path.join(HERE, "gpt2_run"), os.path.join(HERE, "layers"), os.path.join(HERE, "glue"), "--gen", str(a.n),
            "1" if a.greedy else str(a.topk), str(a.temp), str(a.seed)]
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)

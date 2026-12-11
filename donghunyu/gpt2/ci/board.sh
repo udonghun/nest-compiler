@@ -21,9 +21,21 @@ LOGS=$GITHUB_WORKSPACE/logs
 PY=$HOME/gpt2/venv/bin/python
 UP=$HOME/nestc-sota
 BOARD_SRC=/home/xilinx/nest-compiler-sota
-BOARD_DIR=/home/xilinx/gpt2-vta
-# int8 로 두면 정확도가 가장 많이 떨어지는 층 (서버 시뮬레이션 sim_float.py 로 고름). ARM float 로 계산한다.
-FLOAT_LAYERS=${FLOAT_LAYERS:-l4_fc,l7_fc2}
+# 모델 크기: gpt2 (small, 기본) | gpt2-medium. 파이썬 스크립트는 gpt2cfg.py 가 이 값을 읽는다.
+export GPT2_MODEL=${GPT2_MODEL:-gpt2}
+case "$GPT2_MODEL" in
+  gpt2)
+    BOARD_DIR=/home/xilinx/gpt2-vta
+    # int8 로 두면 정확도가 가장 많이 떨어지는 층 (서버 시뮬레이션 sim_float.py 로 고름). ARM float 로 계산한다.
+    FLOAT_LAYERS=${FLOAT_LAYERS:-l4_fc,l7_fc2}
+    NLIN=48; RESIDENT_MB=160; CMA_MIN=150000; LABEL="GPT-2 small (124M)" ;;
+  gpt2-medium)
+    BOARD_DIR=/home/xilinx/gpt2-medium-vta
+    FLOAT_LAYERS=${FLOAT_LAYERS:-@MEDIUM_FLOAT@}
+    # int8 가중치 약 290 MB 는 CMA(256 MB)에 다 들어가지 않는다. 160 MB 만 상주시키고 나머지는 층마다 올렸다 내린다.
+    NLIN=96; RESIDENT_MB=160; CMA_MIN=215000; LABEL="GPT-2 medium (355M)" ;;
+  *) echo "::error::GPT2_MODEL=$GPT2_MODEL 은 모른다 (gpt2 | gpt2-medium)"; exit 2 ;;
+esac
 
 ssh() { command ssh -F "$RUNNER_TEMP/board.conf" "$@"; }
 scp() { command scp -F "$RUNNER_TEMP/board.conf" "$@"; }
@@ -48,18 +60,19 @@ EOF
 prep() {
   cd "$G"
   rm -rf out
+  echo "모델 $LABEL, float 층 $FLOAT_LAYERS, 보드 $BOARD_DIR"
   "$PY" prep_vta.py --out out --float "$FLOAT_LAYERS" 2>&1 | grep -v -iE 'warn|attention mask|Setting' | tee "$LOGS/prep.log"
   "$PY" gen_glue.py --out out
 }
 
 compile() {
   cd "$G"
-  ./compile_layers.sh vta out/vta | tee "$LOGS/compile.log"
+  JOBS=12 ./compile_layers.sh vta out/vta | tee "$LOGS/compile.log"
 }
 
 q8() {
   cd "$G"
-  ./compile_layers.sh q8 out/q8 | tail -1
+  JOBS=12 ./compile_layers.sh q8 out/q8 | tail -1
   OMP_NUM_THREADS=4 ./run_server.sh out/q8 2>&1 | grep -v -i warning | tail -3 | tee "$LOGS/server-q8.log"
 }
 
@@ -83,7 +96,7 @@ send() {
 
 run() {
   set +e
-  ssh board "bash $BOARD_DIR/board-gpt2.sh --dir $BOARD_DIR --src $BOARD_SRC --build $BOARD_SRC/build_aarch64_multi" \
+  ssh board "bash $BOARD_DIR/board-gpt2.sh --dir $BOARD_DIR --src $BOARD_SRC --build $BOARD_SRC/build_aarch64_multi --resident $RESIDENT_MB --cma-min $CMA_MIN" \
     2>&1 | tee "$LOGS/board.log"
   set -e
   mkdir -p "$G/out/board"
@@ -100,9 +113,10 @@ clean() {
 summary() {
   {
     echo '### GPT-2 보드 시험 (ZCU102 VTA)'
-    echo '- 모델: GPT-2 small, 입력 32토큰, 다음 토큰 top-1 을 HF fp32 와 비교'
+    echo "- 모델: $LABEL, 입력 32토큰, 다음 토큰 top-1 을 HF fp32 와 비교"
     echo '  (시험 = 고정 문장 20창, 보류 = 보정에 안 쓴 생성 문장 100창)'
-    echo "- Linear 48개 중 $FLOAT_LAYERS 를 뺀 층은 VTA int8 (R8 채널별 스케일 이동)"
+    echo "- Linear ${NLIN}개 중 $FLOAT_LAYERS 를 뺀 층은 VTA int8 (R8 채널별 스케일 이동)"
+    echo "- VTA 가중치는 CMA 에 ${RESIDENT_MB} MB 까지 상주, 넘는 층은 실행할 때마다 올렸다 내림"
     echo '- LayerNorm·어텐션·GELU·lm_head 와 float 층은 ARM float (OpenMP 4코어)'
     echo ''
     echo '| 항목 | 값 |'

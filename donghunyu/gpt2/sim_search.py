@@ -15,6 +15,7 @@ import numpy as np, torch
 from transformers import GPT2LMHeadModel, GPT2TokenizerFast
 from export_gpt2 import GPT2Nest
 from make_layers import layers_of, calib_windows
+from gpt2cfg import MODEL, D
 from sim_smooth import forward, Rec, fq, p2
 
 torch.set_num_threads(8)
@@ -62,7 +63,7 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--out", default="out")
     ap.add_argument("--ncal", type=int, default=32); ap.add_argument("--nheld", type=int, default=100)
     a_ = ap.parse_args()
-    hf = GPT2LMHeadModel.from_pretrained("gpt2", attn_implementation="eager").eval()
+    hf = GPT2LMHeadModel.from_pretrained(MODEL, attn_implementation="eager").eval()
     tok = GPT2TokenizerFast.from_pretrained("gpt2")
     m = GPT2Nest(hf, 32).eval(); tr = hf.transformer
     L = {n: (W.detach(), b.detach()) for n, W, b in layers_of(m)}
@@ -91,7 +92,7 @@ def main():
             hit = [int(forward(m, Q, x)[:50257].argmax().item() == r) for x, r in zip(X, ref)]
         return sum(hit[:20]), sum(hit[20:])
 
-    F = {"head": QL(*L["head"], torch.ones(768), torch.ones(50272), 1, 1, float_=True)}
+    F = {"head": QL(*L["head"], torch.ones(D), torch.ones(50272), 1, 1, float_=True)}
     grid_a, grid_d = (0.5, 0.6, 0.7, 0.8, 0.9), (0.0, 0.25, 0.5, 0.75)
     grid_g = [2 ** (j / 4) for j in range(-3, 1)]
     base, best, P = dict(F), dict(F), {}

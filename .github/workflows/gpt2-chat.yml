@@ -4,11 +4,16 @@ name: gpt2-chat
 # 문장을 넣고 실행하면, 결과 문장이 이 실행의 Summary 와 로그에 나온다. 휴대폰 GitHub 앱에서도 된다.
 #
 # 실제 내용은 donghunyu/gpt2/ci/chat.sh 에 있다. 이 파일은 입력 칸, 언제·어디서 돌지, 단계 순서만 적는다.
-# 보드의 ~/gpt2-vta 에 gpt2-board 가 빌드해 둔 모델을 그대로 쓴다. 컴파일은 하지 않는다.
-# 생성 수는 최대 200토큰(토큰당 약 0.8초). 모델은 최근 32토큰만 보고 다음 단어를 고른다.
+# 보드의 ~/gpt2-vta (medium 은 ~/gpt2-medium-vta) 에 gpt2-board 가 빌드해 둔 모델을 그대로 쓴다.
+# 컴파일은 하지 않는다. 생성 수는 최대 200토큰(small 토큰당 약 0.8초). 모델은 최근 32토큰만 보고 다음 단어를 고른다.
 on:
   workflow_dispatch:
     inputs:
+      model:
+        description: "모델 (gpt2 = small 124M, gpt2-medium = 355M)"
+        type: choice
+        options: ["gpt2", "gpt2-medium"]
+        default: "gpt2"
       prompt:
         description: "이어 쓸 영어 문장"
         required: true
@@ -40,12 +45,13 @@ jobs:
   chat:
     if: github.repository == 'udonghun/nest-compiler'
     runs-on: [self-hosted, linux, X64, zcu102]
-    timeout-minutes: 15
+    timeout-minutes: 30
     # 보드는 한 대다. 보드 작업은 같은 줄(zcu102-board)에 서서 하나씩 돌고, 취소하지 않는다.
     concurrency:
       group: zcu102-board
       cancel-in-progress: false
     env:
+      GPT2_MODEL: ${{ inputs.model || 'gpt2' }}
       PROMPT: ${{ inputs.prompt }}
       TOKENS: ${{ inputs.tokens }}
       MODE: ${{ inputs.mode }}

@@ -12,6 +12,7 @@ import numpy as np, torch
 from transformers import GPT2LMHeadModel
 from export_gpt2 import GPT2Nest
 from make_layers import layers_of
+from gpt2cfg import MODEL, D
 from sim_smooth import forward, Rec
 from sim_search import QL, make_st
 
@@ -20,7 +21,7 @@ torch.set_num_threads(12)
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--out", default="out"); a = ap.parse_args()
-    hf = GPT2LMHeadModel.from_pretrained("gpt2", attn_implementation="eager").eval()
+    hf = GPT2LMHeadModel.from_pretrained(MODEL, attn_implementation="eager").eval()
     m = GPT2Nest(hf, 32).eval(); tr = hf.transformer
     L = {n: (W.detach(), b.detach()) for n, W, b in layers_of(m)}
     names = [n for n in L if n != "head"]
@@ -40,7 +41,7 @@ def main():
         s, t = make_st(W, xa, ya, 0.8, 0.5)
         Qi[n] = QL(W, b, s, t, float((xa / s).max()), float((ya / t).max()))
         Qf[n] = QL(W, b, s, t, 1, 1, float_=True)
-    head = QL(*L["head"], torch.ones(768), torch.ones(50272), 1, 1, float_=True)
+    head = QL(*L["head"], torch.ones(D), torch.ones(50272), 1, 1, float_=True)
 
     def score(fl):
         Q = {n: (Qf[n] if n in fl else Qi[n]) for n in names}; Q["head"] = head

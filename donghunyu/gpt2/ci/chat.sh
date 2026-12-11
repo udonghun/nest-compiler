@@ -5,13 +5,17 @@
 #   chat.sh setup    보드 접속 설정, 보드에 모델(~/gpt2-vta)이 있는지 확인, gpt2_chat.py 전송, CMA 확인
 #   chat.sh run      보드에서 문장 이어 쓰기 → 결과를 실행 페이지 Summary 에   ← VTA 사용
 #
-# 입력은 환경 변수로 받는다: PROMPT, TOKENS, MODE, TEMP, SEED (셸에 직접 끼우지 않는다)
+# 입력은 환경 변수로 받는다: PROMPT, TOKENS, MODE, TEMP, SEED, GPT2_MODEL (셸에 직접 끼우지 않는다)
 # 보드 모델은 gpt2-board 가 만들어 둔 것을 쓴다. 컴파일은 하지 않는다.
 # run 실행 중에는 취소하지 않는다. VTA 가 열린 채 끊기면 CMA 가 반납되지 않아 보드를 재부팅해야 한다.
 set -euo pipefail
 
 G=$GITHUB_WORKSPACE/donghunyu/gpt2
-BOARD_DIR=/home/xilinx/gpt2-vta
+case "${GPT2_MODEL:-gpt2}" in
+  gpt2)        BOARD_DIR=/home/xilinx/gpt2-vta;        CMA_MIN=150000; LABEL="GPT-2 small" ;;
+  gpt2-medium) BOARD_DIR=/home/xilinx/gpt2-medium-vta; CMA_MIN=215000; LABEL="GPT-2 medium" ;;
+  *) echo "::error::모델은 gpt2 또는 gpt2-medium"; exit 1 ;;
+esac
 
 ssh() { command ssh -F "$RUNNER_TEMP/board.conf" "$@"; }
 scp() { command scp -F "$RUNNER_TEMP/board.conf" "$@"; }
@@ -22,7 +26,7 @@ check() {
   awk -v t="$TEMP" 'BEGIN{exit !(t >= 0.1 && t <= 2.0)}' || { echo "::error::온도는 0.1~2.0"; exit 1; }
   [[ "$SEED" =~ ^[0-9]+$ ]] || { echo "::error::시드는 0 이상의 정수"; exit 1; }
   [ "${#PROMPT}" -le 1000 ] || { echo "::error::문장이 너무 깁니다 (1000자 이하)"; exit 1; }
-  echo "문장: $PROMPT"; echo "토큰 $TOKENS, $MODE, 온도 $TEMP, 시드 $SEED"
+  echo "모델: $LABEL"; echo "문장: $PROMPT"; echo "토큰 $TOKENS, $MODE, 온도 $TEMP, 시드 $SEED"
 }
 
 setup() {
@@ -38,11 +42,11 @@ Host board
   StrictHostKeyChecking accept-new
 EOF
   ssh board "test -x $BOARD_DIR/gpt2_run" || {
-    echo "::error::보드에 모델이 없습니다. 먼저 Actions → gpt2-board → Run workflow 를 한 번 돌리세요."; exit 1; }
+    echo "::error::보드에 모델이 없습니다. 먼저 Actions → gpt2-board → Run workflow ($LABEL) 를 한 번 돌리세요."; exit 1; }
   scp "$G/gpt2_chat.py" "board:$BOARD_DIR/"
   ssh board "sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
     c=\$(awk '/^CmaFree/{print \$2}' /proc/meminfo); echo \"CMA 여유 \$c kB\"
-    [ \"\$c\" -ge 150000 ] || { echo 'CMA 가 모자랍니다 (보드 재부팅 필요)'; exit 1; }"
+    [ \"\$c\" -ge $CMA_MIN ] || { echo 'CMA 가 모자랍니다 (보드 재부팅 필요)'; exit 1; }"
 }
 
 run() {
@@ -53,7 +57,7 @@ run() {
   printf '%s' "$PROMPT" | ssh board "cd $BOARD_DIR && sudo OMP_NUM_THREADS=4 python3 gpt2_chat.py --stdin $args" | tee "$out"
   set -e
   {
-    echo "### GPT-2 문장 이어 쓰기 (ZCU102 VTA)"
+    echo "### $LABEL 문장 이어 쓰기 (ZCU102 VTA)"
     echo "- 입력: \`$PROMPT\`"
     echo "- 토큰 $TOKENS, $MODE, 온도 $TEMP, 시드 $SEED"
     echo ''

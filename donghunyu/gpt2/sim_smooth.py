@@ -17,6 +17,7 @@ import numpy as np, torch
 from transformers import GPT2LMHeadModel
 from export_gpt2 import GPT2Nest
 from make_layers import layers_of
+from gpt2cfg import MODEL, D, H, HD
 
 
 def p2(r):
@@ -30,10 +31,10 @@ def fq(t, s):
 def forward(m, Q, x):
     for i, blk in enumerate(m.blocks):
         S = x.shape[0]
-        qkv = Q[f"l{i}_qkv"](blk.ln1(x)); q, k, v = qkv.split(768, -1)
-        q = q.reshape(S, 12, 64).transpose(0, 1); k = k.reshape(S, 12, 64).permute(1, 2, 0)
-        v = v.reshape(S, 12, 64).transpose(0, 1)
-        o = (torch.softmax(q @ k / 8.0 + m.mask, -1) @ v).transpose(0, 1).reshape(S, 768)
+        qkv = Q[f"l{i}_qkv"](blk.ln1(x)); q, k, v = qkv.split(D, -1)
+        q = q.reshape(S, H, HD).transpose(0, 1); k = k.reshape(S, H, HD).permute(1, 2, 0)
+        v = v.reshape(S, H, HD).transpose(0, 1)
+        o = (torch.softmax(q @ k / math.sqrt(HD) + m.mask, -1) @ v).transpose(0, 1).reshape(S, D)
         x = x + Q[f"l{i}_proj"](o)
         f = Q[f"l{i}_fc"](blk.ln2(x))
         f = 0.5 * f * (1 + torch.tanh(0.7978845608028654 * (f + 0.044715 * f ** 3)))
@@ -72,7 +73,7 @@ class QL(torch.nn.Module):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--out", default="out"); a = ap.parse_args()
-    hf = GPT2LMHeadModel.from_pretrained("gpt2", attn_implementation="eager").eval()
+    hf = GPT2LMHeadModel.from_pretrained(MODEL, attn_implementation="eager").eval()
     m = GPT2Nest(hf, 32).eval(); tr = hf.transformer
     L = {n: (W.detach(), b.detach()) for n, W, b in layers_of(m)}
     cal = np.load(f"{a.out}/calib_ids.npy"); test = np.load(f"{a.out}/test_ids.npy")

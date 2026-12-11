@@ -14,7 +14,7 @@ import torch
 import torch.nn as nn
 from transformers import GPT2LMHeadModel
 
-D, H, HD = 768, 12, 64
+from gpt2cfg import MODEL, NL, D, H, HD
 
 
 class Block(nn.Module):
@@ -80,7 +80,7 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     torch.manual_seed(0)
 
-    hf = GPT2LMHeadModel.from_pretrained("gpt2", attn_implementation="eager").eval()
+    hf = GPT2LMHeadModel.from_pretrained(MODEL, attn_implementation="eager").eval()
     hf.config.use_cache = False
     m = GPT2Nest(hf, a.seq).eval()
 
