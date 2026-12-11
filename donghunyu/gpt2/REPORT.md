@@ -19,6 +19,29 @@
 - The meaning of life is **not determined by the laws of nature, but by the laws of nature.**
 - Machine learning compilers **are not the only ones that are using this approach.**
 
+### 1-1. GPT-2 medium (355M) 결과 (2026-12-11, run 48705092444)
+
+같은 방식(층 번들 + 실행기, R8)에 크기만 바꿨다. `GPT2_MODEL=gpt2-medium` 하나로 모든 스크립트가 크기를 읽는다(`gpt2cfg.py`).
+
+| 항목 | small | **medium** |
+|---|---|---|
+| 블록 / 폭 / 헤드 | 12 / 768 / 12 | 24 / 1024 / 16 |
+| Linear (VTA / float) | 46 / 2 (`l4_fc`, `l7_fc2`) | **95 / 1** (`l3_fc2`) |
+| VTA int8 가중치 | 85 MB | 288 MB (CMA 256 MB 초과) |
+| CMA 사용 | 전부 상주 | 159 MB 상주 + 층 41개 125 MB 스트리밍 |
+| 서버 CPU int8 (120창) | 110/120 | 111/120 |
+| **보드 VTA (120창)** | 102/120 | **107/120** (시험 15/20, 보류 92/100) |
+| 창당 시간 (보드) | 0.81 s | **2.44 s** (VTA 1.98, float 0.16, head 0.06, 나머지 0.24) |
+| 생성 토큰당 | 0.80 s | **2.4 s** |
+| 적재 | - | 8~14 s |
+| 안정성 | oops 0 | CMA 실행 전후 253,332 → 253,332 kB, oops 0 |
+| CI 전체 시간 | 약 8분 | 약 19분 |
+
+- **스트리밍 비용은 작다.** VTA 시간 1.98 s 는 small 0.51 s 의 3.9배다. VTA 층 가중치 양이 3.7배이므로 순수 계산만이면 약 1.89 s 이고, 나머지 약 0.09 s(창당 125 MB 복사)가 스트리밍 몫으로 추정된다.
+- **float 층 선택:** 서버 시뮬레이션에서 전부 int8 106/120, `l3_fc2` 만 float 111/120, float 2~8개는 109~111 로 늘지 않아 하나만 남겼다.
+- 보드 VTA 로 나온 문장 예 (greedy): we wish your merry **Christmas and Happy New Year to all of our friends and family.** / We wish you a merry **Christmas and a happy New Year," he wrote.**
+- 실행: Actions → gpt2-board → Run workflow → model `gpt2-medium`. 보드 `~/gpt2-medium-vta` 에 설치되고, gpt2-chat 에서도 model 을 고르면 된다.
+
 ## 2. GPT-2 small 사양
 
 | 항목 | 값 |

@@ -42,6 +42,8 @@ GitHub Actions 는 **"GitHub 에 무슨 일이 생기면, 정해 둔 컴퓨터�
 | build (`build.yml`) | 꺼 둠 | 원래 NEST-C 의 단위 테스트. SOTA-PNU 빌드 서버 전용이라 이 포크에서는 Actions 설정에서 껐다 | - |
 
 - **gpt2-board 가 모델을 보드에 만들어 두고**, gpt2-chat 은 그것을 꺼내 쓰기만 한다.
+- **모델 고르기:** 두 workflow 모두 Run workflow 화면에 `model` 칸이 있다. `gpt2`(small, 기본) 또는 `gpt2-medium`.
+  medium 은 보드 `~/gpt2-medium-vta` 에 따로 설치되며 gpt2-board 약 19분, gpt2-chat 토큰당 약 2.4초다. 푸시로 도는 실행은 항상 small 이다.
 - `donghunyu/gpt2/` 나 문서(.md)만 바뀐 푸시에는 ResNet 시험이 돌지 않는다(`resnet-board.yml` 의 `paths-ignore`).
 - "Run workflow" 버튼은 **기본 브랜치(`main`)에 있는 workflow** 에만 생긴다. 세 workflow 모두 `main` 에 있다.
 

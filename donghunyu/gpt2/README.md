@@ -6,6 +6,17 @@ GPT-2 small(124M)을 NEST-C 로 컴파일해 ZCU102 보드 VTA 에서 돌리는 
 **전체 정리(결과, 사양, 변형 규칙, 단계별 수치, 남은 문제)는 [REPORT.md](REPORT.md) 에 있다.**
 **GitHub Actions(문장 폼, 보드 CI) 사용 설명은 [ACTIONS.md](ACTIONS.md) 에 있다.**
 
+**GPT-2 medium(355M)도 돈다.** workflow 의 `model` 입력에서 `gpt2-medium` 을 고른다(기본은 small).
+보드 VTA 107/120, 창당 2.44 초, 토큰당 2.4 초. CMA 256 MB 에 다 안 들어가 일부 층을 실행할 때마다 올렸다 내린다.
+자세한 것은 [REPORT.md 1-1절](REPORT.md) 과 [docs/memory-and-model-size.md](docs/memory-and-model-size.md).
+
+| 설정 | small | medium |
+|---|---|---|
+| 환경변수 | `GPT2_MODEL=gpt2` | `GPT2_MODEL=gpt2-medium` |
+| 보드 폴더 | `~/gpt2-vta` | `~/gpt2-medium-vta` |
+| float 층 | `l4_fc,l7_fc2` | `l3_fc2` |
+| CMA 상주 / 실행 전 관문 | 160 MB / 150,000 kB | 160 MB / 215,000 kB |
+
 ## 구조
 
 - **VTA int8 (번들 48개)**: Linear 층. 블록마다 qkv 768→2304, proj 768→768, fc 768→3072, fc2 3072→768. 각 층을 1x1 Conv ONNX 로 바꿔 층마다 번들 하나로 만든다.
