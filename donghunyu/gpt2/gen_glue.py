@@ -338,8 +338,7 @@ static void lin(int li, const float *in, float *out) {
 static void kind_report(double n) {
   double s[4] = {0, 0, 0, 0};
   for (int i = 0; i < NLAYER; i++) if (L[i].run) s[i % 4] += L[i].ms;
-  printf("VTA 층 종류별 qkv %.1f, proj %.1f, fc %.1f, fc2 %.1f ms
-", s[0] / n, s[1] / n, s[2] / n, s[3] / n);
+  printf("VTA 층 종류별 qkv %.1f, proj %.1f, fc %.1f, fc2 %.1f ms\n", s[0] / n, s[1] / n, s[2] / n, s[3] / n);
 }
 
 static void layernorm(const float *x, float *y, const float *g, const float *b, int rows) {

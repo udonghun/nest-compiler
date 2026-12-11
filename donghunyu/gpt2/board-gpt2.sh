@@ -54,7 +54,10 @@ build() {
 # relink <번들 폴더> <실행기 이름> <새 이름> <libVTABundle.a>: 같은 오브젝트를 다른 VTA 런타임과 다시 링크한다
 relink() {
   local LD=$1 EXE=$2 OUT=$3 LB=$4
-  c++ "${CXXFLAGS[@]}" -fopenmp glue/$EXE.o $LD/*/*.o -o $OUT     "$LB" -lpng "$LIB_RT" "${ACL[@]}"     /usr/lib/llvm-8.0/lib/libLLVMSupport.a -lz -lrt -ldl -ltinfo -lm     /usr/lib/llvm-8.0/lib/libLLVMDemangle.a -lpthread -lglog -lgflags -lpthread -lgomp -lcma
+  c++ "${CXXFLAGS[@]}" -fopenmp glue/$EXE.o $LD/*/*.o -o $OUT \
+    "$LB" -lpng "$LIB_RT" "${ACL[@]}" \
+    /usr/lib/llvm-8.0/lib/libLLVMSupport.a -lz -lrt -ldl -ltinfo -lm \
+    /usr/lib/llvm-8.0/lib/libLLVMDemangle.a -lpthread -lglog -lgflags -lpthread -lgomp -lcma
 }
 t0=$(date +%s)
 build layers gpt2_run
@@ -65,11 +68,11 @@ if [ -n "$MINT" ]; then
   # 보드 빌드와 같은 플래그로 그 값만 바꾼 사본을 컴파일해 라이브러리 사본에 넣고, 실행기를 다시 링크한다.
   FM=$(find "$BUILD" -path '*VTABundle.dir/flags.make' | head -1)
   RFLAGS=$(sed -n 's/^CXX_FLAGS = //p' "$FM")
-  RDEFS=$(sed -n 's/^CXX_DEFINES = //p' "$FM" | grep -oE -- '-D(VTA|NESTC|DMLC|GLOW_WITH)[A-Za-z0-9_]*(=[^ ]*)?' | tr '
-' ' ')
+  RDEFS=$(sed -n 's/^CXX_DEFINES = //p' "$FM" | grep -oE -- '-D(VTA|NESTC|DMLC|GLOW_WITH)[A-Za-z0-9_]*(=[^ ]*)?' | tr '\n' ' ')
   RINCS=$(sed -n 's/^CXX_INCLUDES = //p' "$FM")
   rm -rf rt; mkdir rt
-  sed -e "s/^#define MIN_W_SIZE 7$/#define MIN_W_SIZE $MINT/" -e "s/^#define MIN_H_SIZE 7$/#define MIN_H_SIZE $MINT/"     "$V/lib/Bundle/VTABundle.cpp" > rt/VTABundle.cpp
+  sed -e "s/^#define MIN_W_SIZE 7$/#define MIN_W_SIZE $MINT/" -e "s/^#define MIN_H_SIZE 7$/#define MIN_H_SIZE $MINT/" \
+    "$V/lib/Bundle/VTABundle.cpp" > rt/VTABundle.cpp
   grep -c "^#define MIN_[WH]_SIZE $MINT$" rt/VTABundle.cpp | grep -qx 2 || { echo "MIN_*_SIZE 를 못 바꿨다" >&2; exit 1; }
   ( cd rt && c++ $RFLAGS $RDEFS $RINCS -w -c VTABundle.cpp -o VTABundle.cpp.o && cp "$LIB_BUNDLE" libVTABundle.a && ar r libVTABundle.a VTABundle.cpp.o )
   relink layers gpt2_run gpt2_run_t rt/libVTABundle.a
