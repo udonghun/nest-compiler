@@ -93,7 +93,7 @@ echo "   CMA 여유 ${CMA} kB (실행 전)"
 N0=$(sudo dmesg | wc -l)
 echo "== 정확도 (VTA, 시험 창 $(ls inputs/x_*.bin | wc -l)개)"
 rm -f inputs/*.logits
-sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 ./gpt2_run layers glue inputs/x_*.bin > run.log 2>&1 || true
+sudo GPT2_RESIDENT_MB=$RES GPT2_HEAD=f32 OMP_NUM_THREADS=4 ./gpt2_run layers glue inputs/x_*.bin > run.log 2>&1 || true
 sudo chown -R "$(id -u):$(id -g)" inputs run.log
 grep -E '^(적재|창당|VTA 층)' run.log || tail -20 run.log
 
@@ -101,7 +101,7 @@ if [ $KV = 1 ]; then
   # 같은 시험 창을 KV 캐시 실행기로 한 토큰씩 넣는다. 결과(다음 토큰)는 창 단위와 같아야 한다.
   echo "== KV 캐시 (VTA, 시험 창 $(ls inputs/x_t*.bin | wc -l)개를 한 토큰씩)"
   rm -rf inputs_kv; mkdir inputs_kv; cp inputs/x_t*.bin inputs_kv/
-  sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 ./gpt2_kv layers1 glue inputs_kv/x_t*.bin > run_kv.log 2>&1 || true
+  sudo GPT2_RESIDENT_MB=$RES GPT2_HEAD=f32 OMP_NUM_THREADS=4 ./gpt2_kv layers1 glue inputs_kv/x_t*.bin > run_kv.log 2>&1 || true
   sudo chown -R "$(id -u):$(id -g)" inputs_kv run_kv.log
   grep -E '^(적재|토큰당|VTA 층)' run_kv.log || tail -20 run_kv.log
 fi
@@ -109,26 +109,29 @@ fi
 if [ -n "$MINT" ]; then
   # 같은 입력을 최소 타일만 바꾼 런타임으로. int8 결과가 같으면 logits 가 비트 단위로 같아야 한다.
   same() { local a=$1 b=$2 n=0 k=0 f; for f in $a/*.logits; do k=$((k+1)); cmp -s "$f" "$b/$(basename "$f")" && n=$((n+1)); done; echo "$n/$k"; }
-  # exp <꼬리표> <FC 0|1>: 패치 런타임 실행기로 창 단위·KV 캐시를 돌리고 원래 런타임과 logits 를 비트 단위로 대조
+  # exp <꼬리표> <FC 0|1|2> <HEAD f32|i8>: 패치 런타임 실행기로 창 단위·KV 캐시를 돌리고 원래 런타임과 logits 를 비트 단위로 대조
+  # (head 가 i8 이면 logits 가 달라지므로 비트 대조 대신 서버에서 HF 와 top-1 을 본다)
   exp() {
-    local tag=$1 fc=$2 name="최소 타일 ${MINT}x${MINT}"
-    [ "$fc" = 1 ] && name="$name + 1x1 전용 경로"
+    local tag=$1 fc=$2 hd=$3 name="최소 타일 ${MINT}x${MINT}"
+    [ "$fc" = 0 ] || name="$name + 1x1 전용 경로(버퍼 ${fc}벌)"
+    [ "$hd" = f32 ] || name="$name + int8 lm_head"
     echo "== $name (실험): 창 단위"
     rm -rf inputs_$tag; mkdir inputs_$tag; cp inputs/x_*.bin inputs_$tag/
-    sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 NESTC_VTA_FC=$fc ./gpt2_run_t layers glue inputs_$tag/x_*.bin > run_$tag.log 2>&1 || true
+    sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 NESTC_VTA_FC=$fc GPT2_HEAD=$hd ./gpt2_run_t layers glue inputs_$tag/x_*.bin > run_$tag.log 2>&1 || true
     sudo chown -R "$(id -u):$(id -g)" inputs_$tag run_$tag.log
     grep -E '^(적재|창당|VTA 층)' run_$tag.log || tail -20 run_$tag.log
     echo "   logits 비트 일치 $(same inputs inputs_$tag) (원래 런타임과)"
     [ $KV = 1 ] || return 0
     echo "== $name (실험): KV 캐시"
     rm -rf inputs_kv_$tag; mkdir inputs_kv_$tag; cp inputs/x_t*.bin inputs_kv_$tag/
-    sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 NESTC_VTA_FC=$fc ./gpt2_kv_t layers1 glue inputs_kv_$tag/x_t*.bin > run_kv_$tag.log 2>&1 || true
+    sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 NESTC_VTA_FC=$fc GPT2_HEAD=$hd ./gpt2_kv_t layers1 glue inputs_kv_$tag/x_t*.bin > run_kv_$tag.log 2>&1 || true
     sudo chown -R "$(id -u):$(id -g)" inputs_kv_$tag run_kv_$tag.log
     grep -E '^(적재|토큰당|VTA 층)' run_kv_$tag.log || tail -20 run_kv_$tag.log
     echo "   logits 비트 일치 $(same inputs_kv inputs_kv_$tag) (원래 런타임과)"
   }
-  exp t 0
-  exp fc 1
+  exp fc1 1 f32
+  exp fc2 2 f32
+  exp h8 1 i8
 fi
 
 echo "== 문장 이어 쓰기 데모 (VTA)"

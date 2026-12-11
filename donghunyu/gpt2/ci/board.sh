@@ -127,11 +127,11 @@ PY
   if [ -n "${MIN_TILE:-}" ]; then
     # 실험: 최소 타일을 바꾼 런타임의 창 단위 정확도
     local t
-    for t in t fc; do
+    for t in fc1 fc2 h8 kv_h8; do
       mkdir -p "$G/out/board_$t"
       scp "board:$BOARD_DIR/inputs_$t/*.logits" "$G/out/board_$t/" || true
-      cp "$G"/out/inputs/ref_*.npy "$G/out/board_$t/"
-      "$PY" "$G/compare.py" "$G/out/board_$t" 1e9 | sed 's/^/[실험 '"$t"', 최소 타일 '"$MIN_TILE"'] /' | tee "$LOGS/board-compare-$t.log"
+      case $t in kv_*) cp "$G"/out/inputs/ref_t*.npy "$G/out/board_$t/" ;; *) cp "$G"/out/inputs/ref_*.npy "$G/out/board_$t/" ;; esac
+      "$PY" "$G/compare.py" "$G/out/board_$t" 1e9 | sed 's/^/[실험 '"$t"'] /' | tee "$LOGS/board-compare-$t.log"
     done
   fi
   grep -q '^== 실행 완료' "$LOGS/board.log"

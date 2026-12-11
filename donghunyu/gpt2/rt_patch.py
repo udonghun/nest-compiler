@@ -32,19 +32,21 @@ rep("""  nFilterinLoop = min(nFilterinLoop, ACC_MEM_ENTRY / nVirtualThread /
                                          (max(resizedOutTileH, (uint32_t)MIN_H_SIZE) *
                                           max(resizedOutTileW, (uint32_t)MIN_W_SIZE) + 1));""")
 
-# 3) 1x1 Conv(= Linear) 전용 경로 conv_fc. 환경변수 NESTC_VTA_FC=1 일 때만 쓴다.
+# 3) 1x1 Conv(= Linear) 전용 경로 conv_fc. 환경변수 NESTC_VTA_FC=1(버퍼 한 벌) 또는 2(두 벌) 일 때 쓴다.
 #    원래 conv_kernel 은 입력 채널 블록(16) 하나마다 가중치를 필터 블록 수만큼 256 B 씩 띄엄띄엄 읽는다.
 #    conv_fc 는 필터 블록 nfl 개의 입력 채널 kc 블록을 한 번에 읽는다(행 하나가 kc x 256 B 로 이어져 있음).
 #    GEMM 은 uop 반복으로 채널을 돈다: 바깥 kc(입력 +T, 가중치 +1), 안쪽 nfl(누산 +T, 가중치 +kc), uop T 개.
 #    같은 누산 칸을 다시 쓰기까지 nfl*T 번이 지나도록(>= 16) 고른다. 의존성 토큰 순서는 conv_kernel 과 같다.
+#    두 벌이면 입력·가중치 SRAM 을 반씩 나눠 번갈아 쓰고, 빈 칸 토큰 2개로 시작해 다음 묶음을 미리 읽는다
+#    (앞 묶음의 GEMM·ALU·저장과 겹친다).
 FC = r'''
 // ---- rt_patch.py: 1x1 Conv(= Linear) 전용 경로 (NESTC_VTA_FC=1) ----
-struct FcGemmCtx { uint32_t T, nfl, kc; };
+struct FcGemmCtx { uint32_t T, nfl, kc, ib, wb; };
 static int gemmop_fc(void *param, VTACommandHandle cmdh) {
   FcGemmCtx *c = (FcGemmCtx *)param;
   VTAUopLoopBegin(cmdh, c->kc, 0, c->T, 1);
   VTAUopLoopBegin(cmdh, c->nfl, c->T, 0, c->kc);
-  for (uint32_t p = 0; p < c->T; p++) VTAUopPush(cmdh, 0, 0, p, p, 0, 0, 0, 0);
+  for (uint32_t p = 0; p < c->T; p++) VTAUopPush(cmdh, 0, 0, p, c->ib + p, c->wb, 0, 0, 0);
   VTAUopLoopEnd(cmdh);
   VTAUopLoopEnd(cmdh);
   return 0;
@@ -60,12 +62,12 @@ static void **fc_uop(uint32_t idEVTA, uint32_t kind, uint32_t a, uint32_t b, uin
 }
 static int fc_mode() {
   static int m = -1;
-  if (m < 0) { const char *e = getenv("NESTC_VTA_FC"); m = (e && atoi(e) > 0) ? 1 : 0; }
+  if (m < 0) { const char *e = getenv("NESTC_VTA_FC"); m = e ? atoi(e) : 0; if (m < 0 || m > 2) m = 0; }
   return m;
 }
 static bool conv_fc(void *inp, void *wgt, void *bias, void *out, uint32_t C, uint32_t KN, uint32_t out_h, uint32_t out_w,
-                    bool relu, bool doBias, uint8_t shift, VTACommandHandle cmd, uint32_t idEVTA) {
-  const uint32_t ACC = 2048, INP = 2048, WGT = 1024;
+                    bool relu, bool doBias, uint8_t shift, VTACommandHandle cmd, uint32_t idEVTA, uint32_t nb) {
+  const uint32_t ACC = 2048, INP = 2048 / nb, WGT = 1024 / nb;
   uint32_t T = out_h * out_w;
   if (C % 16 || KN % 16 || T == 0) return false;
   uint32_t CB = C / 16, FB = KN / 16, nfl = 0, kc = 0;
@@ -73,21 +75,23 @@ static bool conv_fc(void *inp, void *wgt, void *bias, void *out, uint32_t C, uin
   if (!nfl || nfl * T < 16) return false;
   for (uint32_t d = CB; d >= 1; d--) if (CB % d == 0 && nfl * d <= WGT && d * T <= INP) { kc = d; break; }
   if (!kc) return false;
+  uint32_t step = 0;
   for (uint32_t fg = 0; fg < FB / nfl; fg++) {
     ResetAcc reset; reset.base_ = 0; reset.size_ = nfl * T;
     VTAPushGEMMOp(cmd, fc_uop(idEVTA, 0, nfl * T, 0, 0), &reset_acc, &reset, 0);
-    VTADepPush(cmd, 2, 1);
-    for (uint32_t cg = 0; cg < CB / kc; cg++) {
+    if (nb == 1 || fg == 0) for (uint32_t i = 0; i < nb; i++) VTADepPush(cmd, 2, 1);
+    for (uint32_t cg = 0; cg < CB / kc; cg++, step++) {
+      uint32_t ib = (step % nb) * INP, wb = (step % nb) * WGT;
       VTADepPop(cmd, 2, 1);
-      VTALoadBuffer2D(cmd, inp, cg * kc * T, kc * T, 1, kc * T, 0, 0, 0, 0, 0, 2);
-      VTALoadBuffer2D(cmd, wgt, fg * nfl * CB + cg * kc, kc, nfl, CB, 0, 0, 0, 0, 0, 1);
+      VTALoadBuffer2D(cmd, inp, cg * kc * T, kc * T, 1, kc * T, 0, 0, 0, 0, ib, 2);
+      VTALoadBuffer2D(cmd, wgt, fg * nfl * CB + cg * kc, kc, nfl, CB, 0, 0, 0, 0, wb, 1);
       VTADepPush(cmd, 1, 2);
       VTADepPop(cmd, 1, 2);
-      FcGemmCtx g; g.T = T; g.nfl = nfl; g.kc = kc;
-      VTAPushGEMMOp(cmd, fc_uop(idEVTA, 1, T, nfl, kc), &gemmop_fc, &g, 0);
+      FcGemmCtx g; g.T = T; g.nfl = nfl; g.kc = kc; g.ib = ib; g.wb = wb;
+      VTAPushGEMMOp(cmd, fc_uop(idEVTA, 1, T, nfl, kc * 4096 + ib * 2 + (wb ? 1 : 0)), &gemmop_fc, &g, 0);
       VTADepPush(cmd, 2, 1);
     }
-    VTADepPop(cmd, 2, 1);
+    if (nb == 1) VTADepPop(cmd, 2, 1);
     if (doBias) {
       uint32_t so = nfl * T;
       VTALoadBuffer2D(cmd, (int32_t *)bias, fg * nfl, nfl, 1, 16 * nfl, 0, 0, 0, 0, so, 3);
@@ -108,6 +112,7 @@ static bool conv_fc(void *inp, void *wgt, void *bias, void *out, uint32_t C, uin
     VTADepPush(cmd, 3, 2);
     VTADepPop(cmd, 3, 2);
   }
+  if (nb == 2) { VTADepPop(cmd, 2, 1); VTADepPop(cmd, 2, 1); }
   return true;
 }
 
@@ -118,10 +123,10 @@ i = s.index(sig)
 anchor = "  nTileH = out_h / sizeOutTileH + isRemainTileH;\n"
 j = s.index(anchor, i) + len(anchor)
 s = s[:j] + '''  if (fc_mode() && KH == 1 && KW == 1 && stride_size == 1 && pad_size == 0 && N == 1 && nTileH == 1 && nTileW == 1 &&
-      conv_fc(input, kernel, bias, output, C, KN, out_h, out_w, doRelu, doBias, shift, vtaCmdH, idEVTA)) {
+      conv_fc(input, kernel, bias, output, C, KN, out_h, out_w, doRelu, doBias, shift, vtaCmdH, idEVTA, fc_mode())) {
     VTASynchronize(vtaCmdH, 1 << 31);
     return 0;
   }
 ''' + s[j:]
 open(dst, "w", encoding="utf-8", errors="surrogateescape", newline="").write(s)
-print(f"rt_patch: 최소 타일 {mint}x{mint}, nFilterinLoop 상한에 bias 자리, 1x1 전용 경로(NESTC_VTA_FC=1)")
+print(f"rt_patch: 최소 타일 {mint}x{mint}, nFilterinLoop 상한에 bias 자리, 1x1 전용 경로(NESTC_VTA_FC=1|2)")

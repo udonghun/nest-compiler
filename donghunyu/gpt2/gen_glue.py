@@ -95,8 +95,7 @@ BODY_WIN = r'''  std::vector<float> x(S * D), h(S * D), qkv(S * 3 * D), o(S * D)
     }
     double th = now();
     layernorm(&x[p * D], h.data(), &P[NL * 4 * D], &P[NL * 4 * D + D], 1);
-    #pragma omp parallel for schedule(static)
-    for (int k = 0; k < V; k++) { const float *w = &head[(size_t)k * D]; float s = 0; for (int d = 0; d < D; d++) s += w[d] * h[d]; lg[k] = s; }
+    head_logits(head.data(), h.data(), lg.data());
     hsum += now() - th;
   };
 
@@ -194,8 +193,7 @@ BODY_KV = r'''  // KV 캐시: 블록마다 지난 토큰의 K, V 를 [CTX][D] �
     if (!logits) return;
     double th = now();
     layernorm(x.data(), h.data(), &P[NL * 4 * D], &P[NL * 4 * D + D], 1);
-    #pragma omp parallel for schedule(static)
-    for (int k = 0; k < V; k++) { const float *w = &head[(size_t)k * D]; float s = 0; for (int d = 0; d < D; d++) s += w[d] * h[d]; lg[k] = s; }
+    head_logits(head.data(), h.data(), lg.data());
     hsum += now() - th;
   };
   auto emb = [&](int id, int pos) { for (int d = 0; d < D; d++) x[d] = head[(size_t)id * D + d] + wpe[(size_t)pos * D + d]; };
@@ -341,6 +339,42 @@ static void kind_report(double n) {
   printf("VTA 층 종류별 qkv %.1f, proj %.1f, fc %.1f, fc2 %.1f ms\n", s[0] / n, s[1] / n, s[2] / n, s[3] / n);
 }
 
+// lm_head (wte 전치, [V][D]) 계산. 기본은 int8 가중치(행마다 스케일 max|w|/127) x int16 입력(벡터 하나에 스케일 하나),
+// int32 누산 -> 읽을 메모리가 float 의 1/4 이다. GPT2_HEAD=f32 이면 원래 float 로 계산한다(비트 단위 대조용).
+static std::vector<int8_t> HQ; static std::vector<float> HS; static int HEAD8 = -1;
+static void head_prep(const float *head) {
+  const char *e = getenv("GPT2_HEAD");
+  HEAD8 = (e && std::string(e) == "f32") ? 0 : 1;
+  if (!HEAD8) return;
+  HQ.resize((size_t)V * D); HS.resize(V);
+  #pragma omp parallel for schedule(static)
+  for (int k = 0; k < V; k++) {
+    const float *w = &head[(size_t)k * D]; float m = 0;
+    for (int d = 0; d < D; d++) m = std::max(m, std::fabs(w[d]));
+    float sc = m > 0 ? m / 127.0f : 1.0f; HS[k] = sc;
+    for (int d = 0; d < D; d++) HQ[(size_t)k * D + d] = (int8_t)std::lrint(w[d] / sc);
+  }
+}
+static void head_logits(const float *head, const float *h, float *lg) {
+  if (!HEAD8) {
+    #pragma omp parallel for schedule(static)
+    for (int k = 0; k < V; k++) { const float *w = &head[(size_t)k * D]; float s = 0; for (int d = 0; d < D; d++) s += w[d] * h[d]; lg[k] = s; }
+    return;
+  }
+  // |누산| <= 127 * LIM * D 가 int32 를 넘지 않게 LIM 을 정한다.
+  const int LIM = std::min(16383, (int)(2147483647.0 / (127.0 * D)));
+  float m = 0; for (int d = 0; d < D; d++) m = std::max(m, std::fabs(h[d]));
+  float sh = m > 0 ? m / LIM : 1.0f;
+  std::vector<int16_t> hq(D); for (int d = 0; d < D; d++) hq[d] = (int16_t)std::lrint(h[d] / sh);
+  const int16_t *q = hq.data();
+  #pragma omp parallel for schedule(static)
+  for (int k = 0; k < V; k++) {
+    const int8_t *w = &HQ[(size_t)k * D]; int32_t acc = 0;
+    for (int d = 0; d < D; d++) acc += (int32_t)w[d] * q[d];
+    lg[k] = acc * HS[k] * sh;
+  }
+}
+
 static void layernorm(const float *x, float *y, const float *g, const float *b, int rows) {
   for (int r = 0; r < rows; r++) {
     const float *xr = x + r * D; float *yr = y + r * D;
@@ -360,6 +394,7 @@ int main(int argc, char **argv) {
   readf(gd + "/glue.bin", P.data(), P.size() * 4);
   readf(gd + "/head.bin", head.data(), head.size() * 4);
   readf(gd + "/wpe.bin", wpe.data(), wpe.size() * 4);
+  head_prep(head.data());
   FILE *sf = fopen((gd + "/st.bin").c_str(), "rb");
   FILE *ff = fopen((gd + "/float.bin").c_str(), "rb");
   if (!sf) { fprintf(stderr, "st.bin 없음\n"); return 3; }
