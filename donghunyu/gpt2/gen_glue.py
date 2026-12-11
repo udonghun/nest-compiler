@@ -339,8 +339,13 @@ static void kind_report(double n) {
   printf("VTA 층 종류별 qkv %.1f, proj %.1f, fc %.1f, fc2 %.1f ms\n", s[0] / n, s[1] / n, s[2] / n, s[3] / n);
 }
 
-// lm_head (wte 전치, [V][D]) 계산. 기본은 int8 가중치(행마다 스케일 max|w|/127) x int16 입력(벡터 하나에 스케일 하나),
-// int32 누산 -> 읽을 메모리가 float 의 1/4 이다. GPT2_HEAD=f32 이면 원래 float 로 계산한다(비트 단위 대조용).
+// lm_head (wte 전치, [V][D]) 계산. 2단계:
+//  1) int8 가중치(행마다 스케일 max|w|/127) x int16 입력(벡터 하나에 스케일 하나), int32 누산으로 전체 점수를 어림한다.
+//     읽을 메모리가 float 의 1/4 이다.
+//  2) 어림 점수 상위 HEAD_K(512) 개만 원래 float 가중치로 다시 계산해 덮어쓴다.
+// GPT-2 은닉값에는 아주 큰 차원(예: 496번 |h| 300 이상)이 있어 int8 만으로는 다음 토큰이 약 20% 바뀐다(서버 시뮬레이션).
+// 상위 512 개를 다시 계산하면 3840 위치에서 다음 토큰이 float 와 전부 같았고 top-40 도 전부 후보 안에 있었다.
+// GPT2_HEAD=f32 이면 전부 float 로 계산한다(비트 단위 대조용).
 static std::vector<int8_t> HQ; static std::vector<float> HS; static int HEAD8 = -1;
 static void head_prep(const float *head) {
   const char *e = getenv("GPT2_HEAD");
@@ -372,6 +377,16 @@ static void head_logits(const float *head, const float *h, float *lg) {
     const int8_t *w = &HQ[(size_t)k * D]; int32_t acc = 0;
     for (int d = 0; d < D; d++) acc += (int32_t)w[d] * q[d];
     lg[k] = acc * HS[k] * sh;
+  }
+  const int HEAD_K = 512;
+  static std::vector<int> idx(V);
+  for (int k = 0; k < V; k++) idx[k] = k;
+  std::nth_element(idx.begin(), idx.begin() + HEAD_K, idx.end(), [&](int a, int b) { return lg[a] > lg[b]; });
+  #pragma omp parallel for schedule(static)
+  for (int i = 0; i < HEAD_K; i++) {
+    int k = idx[i]; const float *w = &head[(size_t)k * D]; float s = 0;
+    for (int d = 0; d < D; d++) s += w[d] * h[d];
+    lg[k] = s;
   }
 }
 

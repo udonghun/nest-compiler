@@ -32,7 +32,9 @@ rep("""  nFilterinLoop = min(nFilterinLoop, ACC_MEM_ENTRY / nVirtualThread /
                                          (max(resizedOutTileH, (uint32_t)MIN_H_SIZE) *
                                           max(resizedOutTileW, (uint32_t)MIN_W_SIZE) + 1));""")
 
-# 3) 1x1 Conv(= Linear) 전용 경로 conv_fc. 환경변수 NESTC_VTA_FC=1(버퍼 한 벌) 또는 2(두 벌) 일 때 쓴다.
+# 3) 1x1 Conv(= Linear) 전용 경로 conv_fc. 기본으로 켠다: 버퍼는 타일이 1행이면 한 벌, 여러 행이면 두 벌
+#    (보드 실측 small: KV 한 벌 53 ms / 두 벌 58 ms, 창 단위 한 벌 136 ms / 두 벌 125 ms).
+#    환경변수 NESTC_VTA_FC=0 이면 끄고(원래 conv_kernel), 1 또는 2 면 버퍼 수를 정한다.
 #    원래 conv_kernel 은 입력 채널 블록(16) 하나마다 가중치를 필터 블록 수만큼 256 B 씩 띄엄띄엄 읽는다.
 #    conv_fc 는 필터 블록 nfl 개의 입력 채널 kc 블록을 한 번에 읽는다(행 하나가 kc x 256 B 로 이어져 있음).
 #    GEMM 은 uop 반복으로 채널을 돈다: 바깥 kc(입력 +T, 가중치 +1), 안쪽 nfl(누산 +T, 가중치 +kc), uop T 개.
@@ -62,7 +64,7 @@ static void **fc_uop(uint32_t idEVTA, uint32_t kind, uint32_t a, uint32_t b, uin
 }
 static int fc_mode() {
   static int m = -1;
-  if (m < 0) { const char *e = getenv("NESTC_VTA_FC"); m = e ? atoi(e) : 0; if (m < 0 || m > 2) m = 0; }
+  if (m < 0) { const char *e = getenv("NESTC_VTA_FC"); m = (e && *e) ? atoi(e) : 3; if (m < 0 || m > 3) m = 3; }
   return m;
 }
 static bool conv_fc(void *inp, void *wgt, void *bias, void *out, uint32_t C, uint32_t KN, uint32_t out_h, uint32_t out_w,
@@ -123,10 +125,11 @@ i = s.index(sig)
 anchor = "  nTileH = out_h / sizeOutTileH + isRemainTileH;\n"
 j = s.index(anchor, i) + len(anchor)
 s = s[:j] + '''  if (fc_mode() && KH == 1 && KW == 1 && stride_size == 1 && pad_size == 0 && N == 1 && nTileH == 1 && nTileW == 1 &&
-      conv_fc(input, kernel, bias, output, C, KN, out_h, out_w, doRelu, doBias, shift, vtaCmdH, idEVTA, fc_mode())) {
+      conv_fc(input, kernel, bias, output, C, KN, out_h, out_w, doRelu, doBias, shift, vtaCmdH, idEVTA,
+              fc_mode() == 3 ? (out_h * out_w > 1 ? 2 : 1) : fc_mode())) {
     VTASynchronize(vtaCmdH, 1 << 31);
     return 0;
   }
 ''' + s[j:]
 open(dst, "w", encoding="utf-8", errors="surrogateescape", newline="").write(s)
-print(f"rt_patch: 최소 타일 {mint}x{mint}, nFilterinLoop 상한에 bias 자리, 1x1 전용 경로(NESTC_VTA_FC=1|2)")
+print(f"rt_patch: 최소 타일 {mint}x{mint}, nFilterinLoop 상한에 bias 자리, 1x1 전용 경로(기본 켬, NESTC_VTA_FC=0 이면 끔)")

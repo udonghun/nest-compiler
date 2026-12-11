@@ -124,16 +124,6 @@ same = sum(int(np.fromfile(f, np.float32).argmax() == np.fromfile(os.path.join(a
            for f in fs if os.path.exists(os.path.join(a, os.path.basename(f))))
 print(f"[KV 대 창 단위] 다음 토큰 같음 {same}/{len(fs)}")
 PY
-  if [ -n "${MIN_TILE:-}" ]; then
-    # 실험: 최소 타일을 바꾼 런타임의 창 단위 정확도
-    local t
-    for t in fc1 fc2 h8 kv_h8; do
-      mkdir -p "$G/out/board_$t"
-      scp "board:$BOARD_DIR/inputs_$t/*.logits" "$G/out/board_$t/" || true
-      case $t in kv_*) cp "$G"/out/inputs/ref_t*.npy "$G/out/board_$t/" ;; *) cp "$G"/out/inputs/ref_*.npy "$G/out/board_$t/" ;; esac
-      "$PY" "$G/compare.py" "$G/out/board_$t" 1e9 | sed 's/^/[실험 '"$t"'] /' | tee "$LOGS/board-compare-$t.log"
-    done
-  fi
   grep -q '^== 실행 완료' "$LOGS/board.log"
 }
 
@@ -154,10 +144,11 @@ summary() {
     echo '|---|---|'
     echo "| 서버 CPU int8 (예상) | $(grep -o 'top-1 일치 .*)' "$LOGS/server-q8.log" 2>/dev/null || echo -) |"
     echo "| 보드 VTA | $(grep -o 'top-1 일치 .*)' "$LOGS/board-compare.log" 2>/dev/null || echo -) |"
-    echo "| 보드 창당 시간 | $(grep '^창당 평균' "$LOGS/board.log" 2>/dev/null | sed 's/^창당 평균 //' || echo -) |"
+    echo "| 보드 창당 시간 | $(grep '^창당 평균' "$LOGS/board.log" 2>/dev/null | tail -1 | sed 's/^창당 평균 //' || echo -) |"
     echo "| 서버 KV 캐시 (시험 20창) | $(grep -o 'top-1 일치 .*)' "$LOGS/server-q8-kv.log" 2>/dev/null || echo -) |"
     echo "| 보드 KV 캐시 (시험 20창) | $(grep -o 'top-1 일치 .*)' "$LOGS/board-compare-kv.log" 2>/dev/null || echo -), $(grep -o '다음 토큰 같음 .*' "$LOGS/board-compare-kv.log" 2>/dev/null || echo -) (창 단위와) |"
-    echo "| 보드 KV 토큰당 시간 | $(grep '^토큰당 평균' "$LOGS/board.log" 2>/dev/null | sed 's/^토큰당 평균 //' || echo -) |"
+    echo "| 보드 KV 토큰당 시간 | $(grep '^토큰당 평균' "$LOGS/board.log" 2>/dev/null | tail -1 | sed 's/^토큰당 평균 //' || echo -) |"
+    echo "| 빠른 런타임 = 원래 런타임 (logits 비트 일치, 창/KV) | $(grep -o 'logits 비트 일치 [0-9/]*' "$LOGS/board.log" 2>/dev/null | sed 's/logits 비트 일치 //' | paste -sd, - || echo -) |"
     echo "| CMA | $(grep 'CMA 여유' "$LOGS/board.log" 2>/dev/null | sed 's/^ *//' | paste -sd ' / ' || echo -) |"
     echo "| 커널 oops | $(grep -o '커널 oops [0-9]*건' "$LOGS/board.log" 2>/dev/null || echo -) |"
     echo ''

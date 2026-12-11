@@ -16,7 +16,7 @@ on:
         options: ["gpt2", "gpt2-medium"]
         default: "gpt2"
       min_tile:
-        description: "실험: VTA 런타임 최소 출력 타일(원래 7). 값을 주면 그 런타임으로도 돌려 대조한다"
+        description: "빠른 VTA 런타임의 최소 출력 타일 (비우면 1, 원래 런타임은 7)"
         type: string
         default: ""
 
