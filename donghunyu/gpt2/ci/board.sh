@@ -126,10 +126,13 @@ print(f"[KV 대 창 단위] 다음 토큰 같음 {same}/{len(fs)}")
 PY
   if [ -n "${MIN_TILE:-}" ]; then
     # 실험: 최소 타일을 바꾼 런타임의 창 단위 정확도
-    mkdir -p "$G/out/board_t"
-    scp "board:$BOARD_DIR/inputs_t/*.logits" "$G/out/board_t/" || true
-    cp "$G"/out/inputs/ref_*.npy "$G/out/board_t/"
-    "$PY" "$G/compare.py" "$G/out/board_t" 1e9 | sed 's/^/[최소 타일 '"$MIN_TILE"'] /' | tee "$LOGS/board-compare-t.log"
+    local t
+    for t in t fc; do
+      mkdir -p "$G/out/board_$t"
+      scp "board:$BOARD_DIR/inputs_$t/*.logits" "$G/out/board_$t/" || true
+      cp "$G"/out/inputs/ref_*.npy "$G/out/board_$t/"
+      "$PY" "$G/compare.py" "$G/out/board_$t" 1e9 | sed 's/^/[실험 '"$t"', 최소 타일 '"$MIN_TILE"'] /' | tee "$LOGS/board-compare-$t.log"
+    done
   fi
   grep -q '^== 실행 완료' "$LOGS/board.log"
 }

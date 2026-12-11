@@ -108,21 +108,27 @@ fi
 
 if [ -n "$MINT" ]; then
   # 같은 입력을 최소 타일만 바꾼 런타임으로. int8 결과가 같으면 logits 가 비트 단위로 같아야 한다.
-  echo "== 최소 타일 ${MINT}x${MINT} (실험): 창 단위"
-  rm -rf inputs_t; mkdir inputs_t; cp inputs/x_*.bin inputs_t/
-  sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 ./gpt2_run_t layers glue inputs_t/x_*.bin > run_t.log 2>&1 || true
-  sudo chown -R "$(id -u):$(id -g)" inputs_t run_t.log
-  grep -E '^(적재|창당|VTA 층)' run_t.log || tail -20 run_t.log
   same() { local a=$1 b=$2 n=0 k=0 f; for f in $a/*.logits; do k=$((k+1)); cmp -s "$f" "$b/$(basename "$f")" && n=$((n+1)); done; echo "$n/$k"; }
-  echo "   logits 비트 일치 $(same inputs inputs_t) (원래 런타임과)"
-  if [ $KV = 1 ]; then
-    echo "== 최소 타일 ${MINT}x${MINT} (실험): KV 캐시"
-    rm -rf inputs_kv_t; mkdir inputs_kv_t; cp inputs/x_t*.bin inputs_kv_t/
-    sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 ./gpt2_kv_t layers1 glue inputs_kv_t/x_t*.bin > run_kv_t.log 2>&1 || true
-    sudo chown -R "$(id -u):$(id -g)" inputs_kv_t run_kv_t.log
-    grep -E '^(적재|토큰당|VTA 층)' run_kv_t.log || tail -20 run_kv_t.log
-    echo "   logits 비트 일치 $(same inputs_kv inputs_kv_t) (원래 런타임과)"
-  fi
+  # exp <꼬리표> <FC 0|1>: 패치 런타임 실행기로 창 단위·KV 캐시를 돌리고 원래 런타임과 logits 를 비트 단위로 대조
+  exp() {
+    local tag=$1 fc=$2 name="최소 타일 ${MINT}x${MINT}"
+    [ "$fc" = 1 ] && name="$name + 1x1 전용 경로"
+    echo "== $name (실험): 창 단위"
+    rm -rf inputs_$tag; mkdir inputs_$tag; cp inputs/x_*.bin inputs_$tag/
+    sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 NESTC_VTA_FC=$fc ./gpt2_run_t layers glue inputs_$tag/x_*.bin > run_$tag.log 2>&1 || true
+    sudo chown -R "$(id -u):$(id -g)" inputs_$tag run_$tag.log
+    grep -E '^(적재|창당|VTA 층)' run_$tag.log || tail -20 run_$tag.log
+    echo "   logits 비트 일치 $(same inputs inputs_$tag) (원래 런타임과)"
+    [ $KV = 1 ] || return 0
+    echo "== $name (실험): KV 캐시"
+    rm -rf inputs_kv_$tag; mkdir inputs_kv_$tag; cp inputs/x_t*.bin inputs_kv_$tag/
+    sudo GPT2_RESIDENT_MB=$RES OMP_NUM_THREADS=4 NESTC_VTA_FC=$fc ./gpt2_kv_t layers1 glue inputs_kv_$tag/x_t*.bin > run_kv_$tag.log 2>&1 || true
+    sudo chown -R "$(id -u):$(id -g)" inputs_kv_$tag run_kv_$tag.log
+    grep -E '^(적재|토큰당|VTA 층)' run_kv_$tag.log || tail -20 run_kv_$tag.log
+    echo "   logits 비트 일치 $(same inputs_kv inputs_kv_$tag) (원래 런타임과)"
+  }
+  exp t 0
+  exp fc 1
 fi
 
 echo "== 문장 이어 쓰기 데모 (VTA)"
