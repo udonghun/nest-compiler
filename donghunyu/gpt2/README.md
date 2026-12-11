@@ -7,7 +7,10 @@ GPT-2 small(124M)을 NEST-C 로 컴파일해 ZCU102 보드 VTA 에서 돌리는 
 **GitHub Actions(문장 폼, 보드 CI) 사용 설명은 [ACTIONS.md](ACTIONS.md) 에 있다.**
 
 **GPT-2 medium(355M)도 돈다.** workflow 의 `model` 입력에서 `gpt2-medium` 을 고른다(기본은 small).
-보드 VTA 107/120, 창당 2.44 초, 토큰당 2.4 초. CMA 256 MB 에 다 안 들어가 일부 층을 실행할 때마다 올렸다 내린다.
+보드 VTA 107/120, 창당 2.44 초. CMA 256 MB 에 다 안 들어가 일부 층을 실행할 때마다 올렸다 내린다.
+
+**KV 캐시로 생성한다.** 새 토큰마다 1토큰만 계산하고(입력 1토큰 번들 `layers1/`, 실행기 `gpt2_kv`), 문맥은 최대 1024토큰이다.
+보드 생성 토큰당 small 0.81 → **0.26 초**, medium 2.42 → **0.95~1.0 초**. 다음 토큰은 창 단위 실행기와 같다(시험 20창 20/20). [REPORT.md 1-2절](REPORT.md).
 자세한 것은 [REPORT.md 1-1절](REPORT.md) 과 [docs/memory-and-model-size.md](docs/memory-and-model-size.md).
 
 | 설정 | small | medium |
@@ -75,12 +78,12 @@ int8 로 두었을 때 정확도를 가장 많이 떨어뜨리는 층 2개(`l4_f
 - 위치: udonghun/nest-compiler → Actions → **gpt2-chat** → **Run workflow**
 - 입력: 문장, 토큰 수(1~200), 방식(샘플링/greedy), 온도, 시드
 - 결과: 실행 페이지 Summary 에 이어 쓴 문장이 나온다
-- 동작: 보드 `~/gpt2-vta` 의 모델을 그대로 쓴다. 보드 순서 줄(`zcu102-board`)에 서며, 한 번에 약 30초 + 토큰당 0.8초 걸린다
-- 문맥: 모델은 최근 32토큰만 본다. 길게 생성할수록 앞 내용을 잊고 반복하기 쉽다
+- 동작: 보드 `~/gpt2-vta`(medium 은 `~/gpt2-medium-vta`) 의 모델을 그대로 쓴다. 보드 순서 줄(`zcu102-board`)에 서며, 한 번에 약 30초 + 토큰당 small 0.26초, medium 1.0초 걸린다
+- 문맥: KV 캐시로 최대 1024토큰을 본다
 
 `gpt2_chat.py` 는 GPT-2 BPE 토크나이저를 표준 라이브러리만으로 구현한 것이다(보드는 Python 3.6).
 `check_gen.py` 로 서버에서 HF 토크나이저와 같은지 확인했다(7/7). 실행기는 `--gen` 모드로 토큰을 하나씩 만든다.
-창은 최근 32토큰이다.
+KV 캐시 실행기(`gpt2_kv`)가 있으면 그것을 쓰고, `--window` 를 주면 예전 창 단위 실행기(최근 32토큰)를 쓴다.
 
 ```sh
 # 보드에서 (workflow 가 ~/gpt2-vta 에 빌드해 둔 뒤, CI 가 돌지 않을 때만)

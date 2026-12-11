@@ -5,7 +5,7 @@ name: gpt2-chat
 #
 # 실제 내용은 donghunyu/gpt2/ci/chat.sh 에 있다. 이 파일은 입력 칸, 언제·어디서 돌지, 단계 순서만 적는다.
 # 보드의 ~/gpt2-vta (medium 은 ~/gpt2-medium-vta) 에 gpt2-board 가 빌드해 둔 모델을 그대로 쓴다.
-# 컴파일은 하지 않는다. 생성 수는 최대 200토큰(small 토큰당 약 0.8초). 모델은 최근 32토큰만 보고 다음 단어를 고른다.
+# 컴파일은 하지 않는다. 생성 수는 최대 200토큰. KV 캐시로 토큰당 small 약 0.26초, medium 약 1.0초, 문맥은 최대 1024토큰.
 on:
   workflow_dispatch:
     inputs:
@@ -19,7 +19,7 @@ on:
         required: true
         default: "We wish you a merry"
       tokens:
-        description: "생성할 토큰 수 (1~200, 토큰당 약 0.8초)"
+        description: "생성할 토큰 수 (1~200, 토큰당 small 0.26초 / medium 1.0초)"
         required: true
         default: "30"
       mode:

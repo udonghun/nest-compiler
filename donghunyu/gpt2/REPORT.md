@@ -42,6 +42,25 @@
 - 보드 VTA 로 나온 문장 예 (greedy): we wish your merry **Christmas and Happy New Year to all of our friends and family.** / We wish you a merry **Christmas and a happy New Year," he wrote.**
 - 실행: Actions → gpt2-board → Run workflow → model `gpt2-medium`. 보드 `~/gpt2-medium-vta` 에 설치되고, gpt2-chat 에서도 model 을 고르면 된다.
 
+### 1-2. KV 캐시 (2026-12-11, small run 48717442917, medium run 48713653841)
+
+생성할 때 토큰마다 32토큰 창을 통째로 다시 계산하던 것을, 블록마다 지난 토큰의 K·V 를 저장해 두고 새 토큰 1개만 계산하도록 바꿨다.
+
+- **번들:** 같은 층을 입력 1토큰(S=1)으로 한 벌 더 컴파일한다(`make_s1.py`, `compile_layers.sh` 의 `LAYERS=out/layers1`). 가중치·R8 스케일·보정 범위는 같다.
+- **실행기:** `gen_glue.py --kv` 가 만드는 `gpt2_kv`. 위치는 절대 위치이고 문맥은 32토큰이 아니라 **최대 1024토큰**이다.
+- **정확성:** 같은 시험 창을 한 토큰씩 넣으면 창 단위 실행기와 다음 토큰이 보드에서 small, medium 모두 **20/20 같다**. 서버 CPU int8 에서는 logits 까지 완전히 같았다(차이 0).
+
+| 보드 VTA | small 창 단위 | **small KV** | medium 창 단위 | **medium KV** |
+|---|---|---|---|---|
+| 생성 토큰당 | 0.81 s | **0.26 s** (3.1배) | 2.42 s | **0.95~1.0 s** (2.5배) |
+| 토큰 하나 계산 (head 제외) | - | 0.22 s (VTA 0.21) | - | 0.92 s (VTA 0.90) |
+| 프롬프트 4~5토큰 | (창 1번) | 0.9~1.1 s | (창 1번) | 3.8~4.5 s |
+| 시험 20창 / 창 단위와 같음 | 17/20 | 17/20 / 20/20 | 15/20 | 15/20 / 20/20 |
+
+- **보드에서 서버(15배)만큼 안 빨라지는 이유:** 토큰 하나를 계산해도 VTA 는 층마다 가중치 전체를 읽는다. 창 단위에서는 이것을 32토큰이 나눠 썼다. 보드 KV 의 시간은 대부분 이 가중치 읽기다(small 80 MB 에 0.21 s).
+- **medium 스트리밍 몫:** small 의 VTA 속도로 medium 가중치 양을 환산하면 0.76 s 이므로, 실측 0.90 s 와의 차이 약 0.14 s 가 CMA 에 안 들어가 매 토큰 다시 올리는 층 41개(125 MB)의 비용으로 추정된다.
+- **문장 예 (medium KV, greedy):** 아래 1-1 절 문장과 같다(창 단위와 결과가 같으므로).
+
 ## 2. GPT-2 small 사양
 
 | 항목 | 값 |
@@ -131,8 +150,8 @@ HF 의 `Conv1D` 는 이름만 Conv 이고 계산은 `x @ W + b` 이다. 가중�
 - 위치: udonghun/nest-compiler → Actions → **gpt2-chat** → **Run workflow**
 - 입력: 문장, 토큰 수(1~200), 방식(샘플링/greedy), 온도, 시드
 - 결과: 실행 페이지 Summary 에 이어 쓴 문장이 나온다
-- 동작: 보드 `~/gpt2-vta` 의 모델을 그대로 쓴다. 보드 순서 줄(`zcu102-board`)에 서며, 한 번에 약 30초 + 토큰당 0.8초 걸린다
-- 문맥: 모델은 최근 32토큰만 본다. 길게 생성할수록 앞 내용을 잊고 반복하기 쉽다
+- 동작: 보드 `~/gpt2-vta`(medium 은 `~/gpt2-medium-vta`) 의 모델을 그대로 쓴다. 보드 순서 줄(`zcu102-board`)에 서며, 한 번에 약 30초 + 토큰당 small 0.26초, medium 1.0초(KV 캐시) 걸린다
+- 문맥: KV 캐시 실행기는 최대 1024토큰을 본다(예전 창 단위는 최근 32토큰). `gpt2_chat.py --window` 로 예전 방식을 쓸 수 있다
 
 **fork CI 로 돌리기 (기본)**
 - `main` 의 `donghunyu/gpt2/` 코드를 바꿔 푸시하면 `gpt2-board` workflow 가 돈다. Actions → gpt2-board → Run workflow 로 직접 돌릴 수도 있다.
@@ -166,7 +185,8 @@ sudo python3 gpt2_chat.py "We wish you a merry" -n 30
   - VTA 의 재양자화(시프트) 반올림 차이로 추정한다. 확인하지 않았다.
 - **CMA 가 마지막 실행에서 120 kB 줄었다.** 반복 실행 때 쌓이는지 봐야 한다.
 - **보드에서 페이지 캐시가 CMA 를 차지한다.** 실행 뒤 CmaFree 가 바닥으로 보일 수 있다. `board-gpt2.sh` 가 실행 전후에 비운다.
-- **KV 캐시가 없다.** 토큰마다 32토큰 창을 통째로 다시 계산한다. 캐시를 넣으면 토큰당 시간이 크게 줄 것이다.
+- **KV 캐시 뒤에도 보드 생성은 가중치 읽기가 대부분이다.** 토큰마다 VTA 가 층 가중치 전체를 다시 읽는다(1-2 절). 더 줄이려면 VTA 쪽 가중치 재사용(여러 문장을 묶어 처리 등)이 필요하다.
+- **프롬프트를 한 토큰씩 넣는다.** 긴 문장을 넣으면 그만큼 기다린다(medium 토큰당 약 0.9초). 프롬프트만 S=32 번들로 한 번에 넣으면 줄일 수 있다.
 - **GPT-2 small 은 영어 전용이다.** 한국어는 이어 쓰지 못한다.
 
 ## 8. 파일

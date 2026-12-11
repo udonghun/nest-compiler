@@ -38,12 +38,12 @@ GitHub Actions 는 **"GitHub 에 무슨 일이 생기면, 정해 둔 컴퓨터�
 |---|---|---|---|
 | **resnet-board** (`resnet-board.yml`) | 브랜치에 푸시할 때 (GPT-2·문서만 바뀌면 안 돎), 또는 수동 | ResNet-18/50 보드 시험 (`donghunyu/resnet/ci/board-test.sh`) | 약 40분 |
 | **gpt2-board** (`gpt2-board.yml`) | `main` 의 `donghunyu/gpt2/` 코드가 바뀔 때, 또는 수동 | GPT-2 컴파일 → 보드에 설치(`~/gpt2-vta`) → 정확도 120창 → 데모 (`donghunyu/gpt2/ci/board.sh`) | 약 8분 |
-| **gpt2-chat** (`gpt2-chat.yml`) | **버튼을 누를 때만** | 이미 설치된 GPT-2 로 문장 이어 쓰기 (`donghunyu/gpt2/ci/chat.sh`) | 30초 + 토큰당 0.8초 |
+| **gpt2-chat** (`gpt2-chat.yml`) | **버튼을 누를 때만** | 이미 설치된 GPT-2 로 문장 이어 쓰기 (`donghunyu/gpt2/ci/chat.sh`) | 30초 + 토큰당 small 0.26초, medium 1.0초 |
 | build (`build.yml`) | 꺼 둠 | 원래 NEST-C 의 단위 테스트. SOTA-PNU 빌드 서버 전용이라 이 포크에서는 Actions 설정에서 껐다 | - |
 
 - **gpt2-board 가 모델을 보드에 만들어 두고**, gpt2-chat 은 그것을 꺼내 쓰기만 한다.
 - **모델 고르기:** 두 workflow 모두 Run workflow 화면에 `model` 칸이 있다. `gpt2`(small, 기본) 또는 `gpt2-medium`.
-  medium 은 보드 `~/gpt2-medium-vta` 에 따로 설치되며 gpt2-board 약 19분, gpt2-chat 토큰당 약 2.4초다. 푸시로 도는 실행은 항상 small 이다.
+  medium 은 보드 `~/gpt2-medium-vta` 에 따로 설치되며 gpt2-board 약 19분, gpt2-chat 토큰당 약 1.0초다(KV 캐시). 푸시로 도는 실행은 항상 small 이다.
 - `donghunyu/gpt2/` 나 문서(.md)만 바뀐 푸시에는 ResNet 시험이 돌지 않는다(`resnet-board.yml` 의 `paths-ignore`).
 - "Run workflow" 버튼은 **기본 브랜치(`main`)에 있는 workflow** 에만 생긴다. 세 workflow 모두 `main` 에 있다.
 
@@ -77,14 +77,14 @@ GitHub Actions 는 **"GitHub 에 무슨 일이 생기면, 정해 둔 컴퓨터�
 | 입력 | 뜻 |
 |---|---|
 | 이어 쓸 영어 문장 | GPT-2 small 은 영어로만 학습했다 |
-| 토큰 수 | 1~200. 토큰당 약 0.8초 |
+| 토큰 수 | 1~200. 토큰당 small 약 0.26초, medium 약 1.0초 |
 | 방식 | 샘플링(top-k 40, 매번 다양하게) 또는 greedy(가장 그럴듯한 것만, 항상 같은 결과) |
 | 온도 | 0.1~2.0. 높을수록 자유롭게 쓴다 (샘플링일 때만) |
 | 시드 | 바꾸면 다른 문장이 나온다 (샘플링일 때만) |
 
-- 모델은 한 번에 **최근 32토큰만** 본다.
+- KV 캐시로 **최대 1024토큰**을 본다(예전에는 최근 32토큰).
 - 길게 생성할수록 앞 내용을 잊고 같은 말을 반복하기 쉽다.
-- 입력 문장이 32토큰(영어 약 20~25단어)을 넘으면 앞부분은 버린다.
+- 입력 문장 + 생성 토큰이 1024를 넘으면 입력 앞부분을 버린다. 입력은 한 토큰씩 넣으므로 긴 문장은 그만큼 오래 걸린다.
 
 ## 6. 알아 둘 것
 
