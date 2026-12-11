@@ -31,7 +31,7 @@ case "$GPT2_MODEL" in
     NLIN=48; RESIDENT_MB=160; CMA_MIN=150000; LABEL="GPT-2 small (124M)" ;;
   gpt2-medium)
     BOARD_DIR=/home/xilinx/gpt2-medium-vta
-    FLOAT_LAYERS=${FLOAT_LAYERS:-@MEDIUM_FLOAT@}
+    FLOAT_LAYERS=${FLOAT_LAYERS:-l3_fc2}
     # int8 가중치 약 290 MB 는 CMA(256 MB)에 다 들어가지 않는다. 160 MB 만 상주시키고 나머지는 층마다 올렸다 내린다.
     NLIN=96; RESIDENT_MB=160; CMA_MIN=215000; LABEL="GPT-2 medium (355M)" ;;
   *) echo "::error::GPT2_MODEL=$GPT2_MODEL 은 모른다 (gpt2 | gpt2-medium)"; exit 2 ;;
