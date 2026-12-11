@@ -93,7 +93,7 @@ send() {
   done
   cp glue/gpt2_run.cpp glue/gpt2_kv.cpp glue/glue.bin glue/st.bin glue/float.bin glue/head.bin glue/wpe.bin pack/glue/
   cp inputs/x_*.bin pack/inputs/
-  cp ../board-gpt2.sh ../gpt2_chat.py ../demo.txt pack/
+  cp ../board-gpt2.sh ../gpt2_chat.py ../demo.txt ../rt_patch.py pack/
   td=$(dirname "$(ls "$HOME"/.cache/huggingface/hub/models--gpt2/snapshots/*/vocab.json | head -1)")
   cp -L "$td/vocab.json" "$td/merges.txt" pack/tokenizer/
   du -sh pack
@@ -124,6 +124,13 @@ same = sum(int(np.fromfile(f, np.float32).argmax() == np.fromfile(os.path.join(a
            for f in fs if os.path.exists(os.path.join(a, os.path.basename(f))))
 print(f"[KV 대 창 단위] 다음 토큰 같음 {same}/{len(fs)}")
 PY
+  if [ -n "${MIN_TILE:-}" ]; then
+    # 실험: 최소 타일을 바꾼 런타임의 창 단위 정확도
+    mkdir -p "$G/out/board_t"
+    scp "board:$BOARD_DIR/inputs_t/*.logits" "$G/out/board_t/" || true
+    cp "$G"/out/inputs/ref_*.npy "$G/out/board_t/"
+    "$PY" "$G/compare.py" "$G/out/board_t" 1e9 | sed 's/^/[최소 타일 '"$MIN_TILE"'] /' | tee "$LOGS/board-compare-t.log"
+  fi
   grep -q '^== 실행 완료' "$LOGS/board.log"
 }
 

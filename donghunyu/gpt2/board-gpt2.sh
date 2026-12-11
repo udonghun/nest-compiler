@@ -65,15 +65,14 @@ KV=0; if [ -d layers1 ] && [ -f glue/gpt2_kv.cpp ]; then build layers1 gpt2_kv; 
 if [ -n "$MINT" ]; then
   # VTA 런타임(VTABundle.cpp conv_kernel)은 출력 타일을 최소 7x7 로 채워 계산한다(MIN_W_SIZE, MIN_H_SIZE).
   # GPT-2 의 1x1 Conv 는 타일이 1x32(창) 또는 1x1(KV) 이라 실제 행의 7배·49배를 계산한다.
-  # 보드 빌드와 같은 플래그로 그 값만 바꾼 사본을 컴파일해 라이브러리 사본에 넣고, 실행기를 다시 링크한다.
+  # 보드 빌드와 같은 플래그로 그 값만 바꾼 사본(rt_patch.py, bias 자리 수정 포함)을 컴파일해
+  # 라이브러리 사본에 넣고, 실행기를 다시 링크한다.
   FM=$(find "$BUILD" -path '*VTABundle.dir/flags.make' | head -1)
   RFLAGS=$(sed -n 's/^CXX_FLAGS = //p' "$FM")
   RDEFS=$(sed -n 's/^CXX_DEFINES = //p' "$FM" | grep -oE -- '-D(VTA|NESTC|DMLC|GLOW_WITH)[A-Za-z0-9_]*(=[^ ]*)?' | tr '\n' ' ')
   RINCS=$(sed -n 's/^CXX_INCLUDES = //p' "$FM")
   rm -rf rt; mkdir rt
-  sed -e "s/^#define MIN_W_SIZE 7$/#define MIN_W_SIZE $MINT/" -e "s/^#define MIN_H_SIZE 7$/#define MIN_H_SIZE $MINT/" \
-    "$V/lib/Bundle/VTABundle.cpp" > rt/VTABundle.cpp
-  grep -c "^#define MIN_[WH]_SIZE $MINT$" rt/VTABundle.cpp | grep -qx 2 || { echo "MIN_*_SIZE 를 못 바꿨다" >&2; exit 1; }
+  python3 rt_patch.py "$MINT" "$V/lib/Bundle/VTABundle.cpp" rt/VTABundle.cpp
   ( cd rt && c++ $RFLAGS $RDEFS $RINCS -w -c VTABundle.cpp -o VTABundle.cpp.o && cp "$LIB_BUNDLE" libVTABundle.a && ar r libVTABundle.a VTABundle.cpp.o )
   relink layers gpt2_run gpt2_run_t rt/libVTABundle.a
   [ $KV = 0 ] || relink layers1 gpt2_kv gpt2_kv_t rt/libVTABundle.a
