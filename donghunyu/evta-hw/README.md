@@ -19,7 +19,8 @@ push (donghunyu/evta-hw/**)  ─▶  evta-synth.yml  ─▶  러너 sota-aip-syn
 | 설치 | Vitis 2026.1 (Vivado + Vitis HLS), 장치는 Zynq UltraScale+ MPSoC 만 |
 | 러너 | `sota-aip-synth` (라벨 `vivado-zcu`). 보드 러너와 따로 있어 합성이 길어도 보드 시험을 막지 않는다 |
 
-수동 실행: Actions → evta-synth → Run workflow → target (`smoke` / `evta`).
+수동 실행: Actions → evta-synth → Run workflow → target (`csim` / `smoke` / `evta`).
+버튼은 이 워크플로가 포크 main 에 들어간 뒤에 보인다. 그 전에는 `evta-hw` 브랜치 푸시로 돈다.
 
 ## 왜 TVM VTA 를 고쳐 쓰나 (2026-12-17 조사)
 
@@ -31,17 +32,52 @@ TVM `3rdparty/vta-hw` 를 비교한 결과:
 | 레지스터 | 코어당 fetch/load/compute/store, `0xA0000000` 부터 0x1000 간격 | 같음, 코어 n 은 `0xA00n0000` |
 | 명령 | 128 비트 | 256 비트 (필드 배치 같고 뒤에 빈 칸) |
 | uop | 32 비트 | 64 비트 (필드 같고 칸만 넓음) |
-| LOAD/STORE/GEMM/ALU(MUL 포함) | 있음 | 같음 |
+| LOAD/STORE/GEMM/ALU(MIN·MAX·ADD·SHR) | 있음 | 같음 |
+| ALU MUL | 인코딩만 있고 HLS 는 계산 안 함 | BNN 쪽 `conv_kernel_scale` 만 씀 |
 | XP_GEMM, MEM_ID_MOVE | 없음 | 있음 — BNN 경로에서만 씀 (ResNet·GPT-2 는 안 씀) |
+| GEM `gemm_from_output` 비트 | 없음 | 있지만 런타임이 항상 0 을 넣음 |
 
 4코어 설정(입력 2048·가중치 1024·누산 2048 줄)에서는 uop 필드 폭도 TVM 과 같다.
 
+참고로 ETRI **시뮬레이터**(`lib/simulator`, `include/simulator/hw_spec.h`)는 보드 형식이 아니라
+TVM 형식(명령 128, uop 32, 메모리 id 2비트)이다. 보드용 런타임만 256/64 를 쓴다.
+
+## C 모델 (`hls/`, 순서 1) — 2026-12-17 완료
+
+`hls/vta.cc`·`vta.h` 는 TVM `hardware/xilinx/src` 를 가져와 고친 것이고, `hls/evta_spec.h` 가
+ETRI 보드 형식(명령 256, uop 64, 기본값은 4코어 구성 16/15/18/17)이다. TVM 대비 바꾼 것:
+
+| 바꾼 것 | 이유 |
+|---|---|
+| 명령·uop 형식 → `evta_spec.h` | ETRI 런타임이 보드에 보내는 바이트 그대로 받기 위해 |
+| SHR: 시프트 양 32비트, 음수면 왼쪽 시프트 | TVM 은 하위 5비트를 **부호 있는** 값으로 읽어 16~31 시프트가 왼쪽 시프트가 된다. ETRI 시뮬레이터는 `x >> y` (y<0 이면 `x << -y`) |
+| GEMM reset 때 출력 버퍼에도 0 | TVM 은 reset 전 합을 출력 버퍼에 남긴다. ETRI 시뮬레이터는 0 을 저장한다 |
+| ALU MUL (32비트 곱) | ETRI BNN 시뮬레이터와 같게. 비교 기준(비 BNN 시뮬레이터)에는 없어 검증은 안 됨 |
+| HLS `RESOURCE` → `BIND_STORAGE`/`BIND_OP` | 2026.1 HLS 에서 `RESOURCE` 가 빠졌다 |
+
+**검증** (`tb/`, `target=csim`): ETRI 커널 모양의 랜덤 프로그램(입력 패딩 로드, 가중치 로드, uop·bias 로드,
+reset, GEMM, ALU, store, 의존 토큰)을 만들어 **같은 프로그램을 두 형식으로 인코딩**한다.
+
+- ETRI 런타임의 zcu102 구조체(`include/zcu102/vta/hw_spec.h`)로 256/64 인코딩 → HLS C 모델 `vta()`
+- ETRI 시뮬레이터 구조체로 128/32 인코딩 → `sim_driver.cc`
+
+같은 DRAM 에서 출발해 저장된 출력이 바이트 단위로 같아야 통과다. 시드 1~4, 프로그램 3,200개(명령
+약 9만 개)가 모두 일치했다. TVM 원래 SHR 로 되돌리면 첫 몇 프로그램에서 바로 불일치가 난다 — 시험이
+차이를 잡는다는 확인이다. ETRI 소스는 저장소에 넣지 않는다. `ci/synth.sh` 가 실행 때 서버
+`~/nestc-upstream/vta/vtalib` 에서 복사한다.
+
+알려진 차이 (ETRI 런타임은 이렇게 쓰지 않으므로 시험에서 피했다):
+
+- ACC 로드 직후 GEMM/ALU 없이 바로 store 하면, HLS 는 출력 버퍼의 옛 값을, 시뮬레이터는 로드한 값을
+  잘라 저장한다. ETRI 커널은 store 전에 항상 SHR·MIN·MAX 를 거친다.
+- 시프트 양이 32 이상일 때의 값은 실제 ETRI 하드웨어에서 확인하지 않았다 (시뮬레이터 x86 동작에 맞춤).
+
 ## 순서
 
-1. **C 모델 이식·검증** — TVM `vta.cc` 를 ETRI 폭(명령 256, uop 64)으로 고치고, NEST-C 런타임이
-   내는 명령 흐름으로 ETRI 시뮬레이터와 비트 단위로 비교.
-2. **4코어 블록 디자인** — TVM `vivado.tcl` 기반, VTA 4개를 `0xA00n0000` 에, coherent 포트.
+1. ~~**C 모델 이식·검증**~~ — 위 절. 남은 것: NEST-C 가 실제 ResNet 층에서 내는 명령 흐름으로도 비교.
+2. **4코어 블록 디자인** — TVM `vivado.tcl` 기반, VTA 4개를 `0xA00n0000` 에, coherent 포트. 그 전에 HLS
+   합성(csynth)으로 자원·타이밍을 본다.
 3. **합성** — `target=evta` 로 이 워크플로가 돈다.
 4. **보드 시험** — 새 비트스트림으로 ResNet·GPT-2 를 돌려 ETRI 비트스트림 기준값과 비교.
 
-지금은 `target=smoke` (라이선스·도구 확인)만 있다.
+푸시 기본 대상은 `csim` 이다. `smoke` (라이선스·도구 확인)는 수동 실행으로 돌린다.

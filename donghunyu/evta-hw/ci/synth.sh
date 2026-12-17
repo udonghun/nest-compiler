@@ -34,6 +34,18 @@ case "${1:-}" in
     target=${2:?target}
     rm -rf "$HOSTWORK/ci/$RUN" && mkdir -p "$HOSTWORK/ci/$RUN"
     cp -a "$SRC" "$HOSTWORK/ci/$RUN/evta-hw"
+    if [ "$target" = csim ]; then
+      # 비교 기준인 ETRI 시뮬레이터. 저장소에 넣지 않고 서버의 상류 체크아웃에서 가져온다.
+      U=${ETRI_SRC:-$HOME/nestc-upstream/vta/vtalib}
+      E=$HOSTWORK/ci/$RUN/etri
+      [ -f "$U/lib/simulator/sim_driver.cc" ] || die "ETRI 시뮬레이터 소스가 없다 ($U)"
+      mkdir -p "$E/include/zcu102/vta" "$E/lib" "$E/3rdparty/dmlc-core" "$E/3rdparty/dlpack"
+      cp -a "$U/include/simulator" "$E/include/"
+      cp "$U/include/zcu102/vta/hw_spec.h" "$E/include/zcu102/vta/"
+      cp -a "$U/lib/simulator" "$E/lib/"
+      cp -a "$U/3rdparty/dmlc-core/include" "$E/3rdparty/dmlc-core/"
+      cp -a "$U/3rdparty/dlpack/include" "$E/3rdparty/dlpack/"
+    fi
     rc=0
     docker exec -w "/work/ci/$RUN/evta-hw" "$NAME" bash ci/in-container.sh "$target" || rc=$?
     rm -rf "$OUT" && mkdir -p "$OUT"
@@ -44,7 +56,7 @@ case "${1:-}" in
   summary)
     target=${2:?target}
     {
-      echo "## EVTA 합성 ($target)"
+      echo "## EVTA ($target)"
       if [ -f "$OUT/summary.md" ]; then cat "$OUT/summary.md"; else echo "요약이 없다 — 앞 단계 로그를 본다."; fi
     } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}" ;;
   *) sed -n '2,7p' "$0"; exit 2 ;;
