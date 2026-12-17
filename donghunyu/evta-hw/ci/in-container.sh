@@ -3,6 +3,7 @@
 #
 #   in-container.sh smoke   작은 설계로 XCZU9EG 합성→배치배선→비트스트림 (라이선스 확인)
 #   in-container.sh csim    HLS C 모델 검증: 랜덤 프로그램 3000개 + ResNet-18 conv 10층
+#   in-container.sh hls     HLS 합성: fetch/load/compute/store 네 IP (Vitis HLS)
 #   in-container.sh evta    4코어 EVTA (설계가 들어오면)
 #
 # 결과는 out/ 에: summary.md, vivado.log, 보고서. smoke 의 비트스트림은 지운다
@@ -94,6 +95,36 @@ case "$target" in
       grep -E "^(== seed|programs|RESULT|MISMATCH|FAIL)" out/csim.log 2>/dev/null | head -20 || true
       echo
       grep -vE "^INFO" out/resnet_board.log 2>/dev/null | sed -E 's/, (nonzero|[0-9]+ values|past-end)[^,|]*//g' | head -14 || true
+      echo '```'
+    } > out/summary.md
+    exit $rc ;;
+  hls)
+    # Vitis HLS 로 fetch/load/compute/store 네 IP 를 합성하고 IP 카탈로그로 내보낸다
+    # (TVM hls.tcl 과 같은 나눔). 결과: out/hls_report.md, out/hls.log, out/ip/*.zip
+    rc=0
+    vsettings=$(ls /tools/Xilinx/*/Vitis/settings64.sh 2>/dev/null | head -1 || true)
+    set +u
+    # shellcheck disable=SC1090
+    [ -n "$vsettings" ] && source "$vsettings"
+    set -u
+    EVTA_HLS_DIR=hls EVTA_OUT=/tmp/evta_hls vitis-run --mode hls --tcl hls/csynth.tcl > out/hls.log 2>&1 || rc=$?
+    if grep -qE "^ERROR" out/hls.log; then rc=1; fi   # vitis-run 이 0 으로 끝나도 ERROR 는 실패
+    python3 hls/report.py /tmp/evta_hls > out/hls_report.md || true
+    mkdir -p out/ip out/hls_rpt
+    for t in fetch load compute store; do
+      cp /tmp/evta_hls/evta_$t/soln/impl/ip/*.zip out/ip/ 2>/dev/null || true
+      cp /tmp/evta_hls/evta_$t/soln/syn/report/${t}_csynth.rpt out/hls_rpt/ 2>/dev/null || true
+    done
+    secs=$(( $(date +%s) - start ))
+    {
+      echo
+      echo "Vitis HLS $(vitis-run --version 2>/dev/null | grep -oE 'v?20[0-9]{2}\.[0-9]' | head -1), 칩 xczu9eg-ffvb1156-2-e, 코어 1개(4코어 구성 16/15/18/17), ${secs} 초,"
+      echo "결과 $([ $rc = 0 ] && echo '**합성·IP 내보내기 성공**' || echo "**실패** (종료 코드 $rc)"), IP $(ls out/ip/*.zip 2>/dev/null | wc -l)/4 개"
+      echo
+      cat out/hls_report.md 2>/dev/null || true
+      echo
+      echo '```'
+      grep -E "^(ERROR|CRITICAL WARNING)" out/hls.log | sort -u | head -15 || true
       echo '```'
     } > out/summary.md
     exit $rc ;;

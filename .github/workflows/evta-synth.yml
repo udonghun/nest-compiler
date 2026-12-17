@@ -6,7 +6,9 @@ name: evta-synth
 #
 #   target=smoke  라이선스·도구 확인용 작은 설계 합성→배치배선→비트스트림 (몇 분).
 #                 비트스트림은 보드에 올리면 안 되는 시험용이라 버리고 보고서만 남긴다.
-#   target=csim   HLS C 모델(hls/vta.cc)을 ETRI 시뮬레이터와 비트 단위로 비교 (푸시 기본값).
+#   target=csim   HLS C 모델(hls/vta.cc)을 ETRI 시뮬레이터·ResNet-18 conv 로 검증.
+#   target=hls    Vitis HLS 로 fetch/load/compute/store 네 IP 합성 (약 1분).
+#   푸시하면 "csim hls" 를 차례로 돈다.
 #   target=evta   4코어 EVTA (아직 설계 없음 — 들어오면 이 이름으로 돈다)
 on:
   push:
@@ -15,10 +17,10 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: "대상 (csim = C 모델 비교, smoke = 라이선스 확인용, evta = 4코어 EVTA)"
+        description: "대상 (csim = C 모델 검증, hls = HLS 합성, smoke = 라이선스 확인용, evta = 4코어 EVTA)"
         type: choice
-        options: ["csim", "smoke", "evta"]
-        default: "csim"
+        options: ["csim hls", "csim", "hls", "smoke", "evta"]
+        default: "csim hls"
 
 permissions:
   contents: read
@@ -34,7 +36,7 @@ jobs:
       group: vivado-zcu
       cancel-in-progress: false
     env:
-      TARGET: ${{ inputs.target || 'csim' }}
+      TARGET: ${{ inputs.target || 'csim hls' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,13 +44,13 @@ jobs:
       - name: 컨테이너·라이선스 확인
         run: bash donghunyu/evta-hw/ci/synth.sh check
       - name: 실행 (${{ env.TARGET }})
-        run: bash donghunyu/evta-hw/ci/synth.sh run "$TARGET"
+        run: bash donghunyu/evta-hw/ci/synth.sh run $TARGET
       - name: 결과 요약
         if: always()
-        run: bash donghunyu/evta-hw/ci/synth.sh summary "$TARGET"
+        run: bash donghunyu/evta-hw/ci/synth.sh summary $TARGET
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: evta-synth-${{ env.TARGET }}-${{ github.run_number }}
+          name: evta-synth-${{ github.run_number }}
           path: out/
           if-no-files-found: warn

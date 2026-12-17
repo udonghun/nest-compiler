@@ -38,7 +38,9 @@
  *      int32_t shift on the ARM/x86 hosts the simulator runs on.
  *   4. ALU MUL (opcode 4) is a 32-bit wrap-around product, as in the ETRI
  *      BNN simulator. The non-BNN simulator does not implement it.
- *   5. HLS RESOURCE pragmas became BIND_STORAGE / BIND_OP.
+ *   5. HLS RESOURCE pragmas became BIND_OP; the RAM_1P ones on the BRAM
+ *      arguments were dropped (Vitis HLS ignores storage binding on
+ *      top-level arguments; the interface decides).
  * XP_GEMM and MEM_ID_MOVE (the ETRI BNN path) are not implemented.
  */
 #ifndef __SYNTHESIS__
@@ -202,8 +204,6 @@ void load(
 #pragma HLS INTERFACE bram port = wgt_mem
 #pragma HLS INTERFACE bram port = inp_mem
 #pragma HLS INTERFACE s_axilite port = return bundle = CONTROL_BUS
-#pragma HLS BIND_STORAGE variable = inp_mem type = RAM_1P
-#pragma HLS BIND_STORAGE variable = wgt_mem type = RAM_1P
 
   // Pop load instruction
   insn_T raw_insn = load_queue.read();
@@ -464,9 +464,6 @@ PRAGMA_HLS(HLS INTERFACE s_axilite port = done bundle = CONTROL_BUS offset = VTA
 #pragma HLS INTERFACE bram port = wgt_mem
 #pragma HLS INTERFACE bram port = out_mem
 #pragma HLS INTERFACE s_axilite port = return bundle = CONTROL_BUS
-#pragma HLS BIND_STORAGE variable = inp_mem type = RAM_1P
-#pragma HLS BIND_STORAGE variable = wgt_mem type = RAM_1P
-#pragma HLS BIND_STORAGE variable = out_mem type = RAM_1P
 
   // Micro-op storage
   static uop_T uop_mem[VTA_UOP_BUFF_DEPTH];
@@ -554,7 +551,6 @@ void store(
 #pragma HLS INTERFACE axis port = s2g_dep_queue
 #pragma HLS INTERFACE bram port = out_mem
 #pragma HLS INTERFACE s_axilite port = return bundle = CONTROL_BUS
-#pragma HLS BIND_STORAGE variable = out_mem type = RAM_1P
 
   // Pop store instruction
   insn_T raw_insn = store_queue.read();
