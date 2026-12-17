@@ -1,0 +1,53 @@
+name: evta-synth
+
+# ZCU102(XCZU9EG) 용 EVTA 비트스트림 합성. 실제 내용은 donghunyu/evta-hw/ci/ 에 있다.
+# 서버 sota-AIP 의 도커 컨테이너 vivado-zcu (Vivado 2026.1, MAC 고정 라이선스)에서 돈다.
+# 설명: donghunyu/evta-hw/README.md
+#
+#   target=smoke  라이선스·도구 확인용 작은 설계 합성→배치배선→비트스트림 (몇 분).
+#                 비트스트림은 보드에 올리면 안 되는 시험용이라 버리고 보고서만 남긴다.
+#   target=evta   4코어 EVTA (아직 설계 없음 — 들어오면 이 이름으로 돈다)
+on:
+  push:
+    branches: [main, evta-hw]
+    paths: ["donghunyu/evta-hw/**", ".github/workflows/evta-synth.yml", "!donghunyu/evta-hw/**/*.md"]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "합성 대상 (smoke = 라이선스 확인용, evta = 4코어 EVTA)"
+        type: choice
+        options: ["smoke", "evta"]
+        default: "smoke"
+
+permissions:
+  contents: read
+
+jobs:
+  synth:
+    if: github.repository == 'udonghun/nest-compiler'
+    # vivado-zcu 라벨은 합성 전용 러너에만 있다. 보드 러너(zcu102)와 겹치지 않는다.
+    runs-on: [self-hosted, linux, X64, vivado-zcu]
+    timeout-minutes: 720
+    # 라이선스 한 자리, 컨테이너 하나 — 합성은 한 번에 하나씩.
+    concurrency:
+      group: vivado-zcu
+      cancel-in-progress: false
+    env:
+      TARGET: ${{ inputs.target || 'smoke' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: donghunyu/evta-hw
+      - name: 컨테이너·라이선스 확인
+        run: bash donghunyu/evta-hw/ci/synth.sh check
+      - name: 합성 (${{ env.TARGET }})
+        run: bash donghunyu/evta-hw/ci/synth.sh run "$TARGET"
+      - name: 결과 요약
+        if: always()
+        run: bash donghunyu/evta-hw/ci/synth.sh summary "$TARGET"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evta-synth-${{ env.TARGET }}-${{ github.run_number }}
+          path: out/
+          if-no-files-found: warn

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Build the image and start the Vivado container on sota-AIP (run on the server).
+#
+#   ./run.sh            build image (if needed) and start container vivado-zcu
+#   ./run.sh shell      open a shell inside it
+#   ./run.sh status     container state, MAC, limits
+#
+# Shared server: everything lives under ~/vivado-zcu and in one container.
+# CPU and memory are capped so a synthesis run never starves other users.
+set -euo pipefail
+
+NAME=vivado-zcu
+IMAGE=vivado-zcu:22.04
+# Locally administered, fixed. The Vivado license is generated for this MAC.
+# Never start a second container with the same MAC.
+MAC=02:5a:43:55:39:01
+BASE=${HOME}/vivado-zcu
+CPUS=${CPUS:-12}
+MEM=${MEM:-32g}
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+case "${1:-up}" in
+  up)
+    mkdir -p "$BASE"/{tools,work,xilinx,installer}
+    docker build -t "$IMAGE" --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" "$HERE"
+    if docker ps -a --format '{{.Names}}' | grep -qx "$NAME"; then
+      docker start "$NAME" >/dev/null
+    else
+      docker run -d --name "$NAME" --hostname vivado-zcu \
+        --mac-address "$MAC" --cpus "$CPUS" --memory "$MEM" \
+        --restart unless-stopped \
+        -v "$BASE/tools:/tools/Xilinx" \
+        -v "$BASE/work:/work" \
+        -v "$BASE/xilinx:/home/sota/.Xilinx" \
+        -v "$BASE/installer:/installer:ro" \
+        "$IMAGE" >/dev/null
+    fi
+    "$0" status ;;
+  shell)
+    exec docker exec -it "$NAME" bash ;;
+  status)
+    docker ps -a --filter "name=^${NAME}$" --format '{{.Names}}  {{.Status}}  {{.Image}}'
+    docker exec "$NAME" cat /sys/class/net/eth0/address
+    docker inspect -f 'cpus={{.HostConfig.NanoCpus}} mem={{.HostConfig.Memory}}' "$NAME" ;;
+  *) sed -n '2,6p' "$0"; exit 2 ;;
+esac
