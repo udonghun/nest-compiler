@@ -163,7 +163,10 @@ case "$target" in
       echo
       if [ -f out/utilization.txt ]; then
         echo '```'
-        grep -E "^\| (CLB LUTs|CLB Registers|Block RAM Tile|DSPs) " out/utilization.txt | head -4
+        # 표마다 첫 줄만 (CLB Registers 는 보고서에 두 번 나온다)
+        for k in "CLB LUTs" "CLB Registers" "Block RAM Tile" "DSPs"; do
+          grep -m1 -E "^\| $k " out/utilization.txt || true
+        done
         echo '```'
       fi
       errs=$(grep -hE "^(ERROR|CRITICAL WARNING)" out/hls.log out/impl.log 2>/dev/null | sort -u | head -15 || true)
