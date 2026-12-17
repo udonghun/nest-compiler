@@ -41,6 +41,9 @@ foreach top $tops {
   open_solution -reset soln -flow_target vivado
   set_part $part
   create_clock -period $period -name default
+  # 32-bit DRAM address registers, 8 bytes apart, like the Vivado HLS cores the ETRI
+  # runtime was written for (it writes 32-bit physical addresses at 0x10/0x18/0x20/0x28).
+  config_interface -m_axi_addr64=false
   switch $top {
     load    { mem_directives load inp_mem $inp_reshape $inp_banks
               mem_directives load wgt_mem $wgt_reshape $wgt_banks }

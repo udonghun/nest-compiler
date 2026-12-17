@@ -118,12 +118,55 @@ zcu104 설정을 따랐다 — 버퍼 크기가 ETRI 4코어 구성(15/18/17)과
   BRAM_18K 150개(가중치 2 Mbit 가 대부분) — 합치면 코어당 ~260개, 4코어 ~1,040개(XCZU9EG 1,824개의 57%).
   LUT 는 4코어 ~165k(60%)에 인터커넥트가 더해진다. 4코어가 들어갈 것으로 보이지만 넉넉하지는 않다.
 
+## 4코어 블록 디자인 (`hw/evta4.tcl`, `target=evta`) — 2026-12-17
+
+TVM `vivado.tcl`(코어 1개)을 ETRI 런타임이 기대하는 4코어 배치로 넓혔다.
+
+| 항목 | 값 | 근거 |
+|---|---|---|
+| 레지스터 | 코어 n: fetch `0xA00n0000`, load `+0x1000`, compute `+0x2000`, store `+0x3000` (4 KB씩, `M_AXI_HPM0_FPD`) | vta_lib `CMakeLists.txt` 의 `VTA_*_ADDR_n` |
+| 데이터 | 코어마다 SmartConnect(마스터 5개) → 상위 SmartConnect → `S_AXI_HPC0_FPD` 128비트, AxCACHE `1111`, AxPROT `010` | 런타임이 `VTA_COHERENT_ACCESSES=true` 로 캐시를 비우지 않는다 → 코히런트 포트여야 한다 |
+| 클록 | `pl_clk0` → MMCM → **300 MHz** | 보드에서 부팅 때 pl_clk0 = 100 MHz 켜짐, pl_clk1~3 꺼짐 (CRL_APB 레지스터, 2026-12-17) |
+| 코어 내부 | IP 4개, 명령 FIFO 3개(256비트×512), 의존 토큰 FIFO 4개, BRAM 4개(입력, 가중치 2뱅크, 출력) | TVM 과 같고 명령 폭만 256비트 |
+
+블록 디자인에 맞추느라 HLS 쪽도 고쳤다.
+
+- **레지스터 맵:** Vitis HLS 는 `offset=slave` 주소 레지스터를 별도 `control` 버스에 64비트로 둔다(0x10, 0x1c …).
+  ETRI 런타임은 예전 Vivado HLS 코어대로 `CONTROL_BUS` 의 0x10/0x18/0x20/0x28 에 32비트 주소를 쓰고 compute
+  0x18 에서 done 을 읽는다. 그래서 각 포인터에 `s_axilite ... bundle=CONTROL_BUS offset=VTA_*_OFFSET` 을 달고
+  `config_interface -m_axi_addr64=false`, done 은 0x18 에 두었다. 생성된 `x*_hw.h` 로 확인:
+  fetch 0x10 명령 수·0x18 명령 주소, load 0x10·0x18, compute 0x18 done·0x20 uop·0x28 bias, store 0x10.
+- **BRAM 포트:** load 가 쓰기만 하는 입력 버퍼 포트에 HLS 가 READ_LATENCY 0 을 적어 블록 디자인 검증이
+  실패했다. `INTERFACE bram ... storage_type=ram_1p latency=1` 로 모든 포트가 1 이 됐다(TVM 의 `RAM_1P` 의도와 같다).
+
+**결과** (서버 컨테이너, 28분): **비트스트림 생성, 300 MHz 타이밍 만족 — WNS +0.070 ns, WHS +0.010 ns**,
+제약 없는 경로 0. 데이터 마스터 20개 모두 HPC0 로 DDR 하위 2 GB 를 0번지부터 본다(hwh 확인).
+
+| 자원 (4코어 전체) | 사용 | XCZU9EG | % |
+|---|---|---|---|
+| LUT | 95,656 | 274,080 | 34.9 |
+| FF | 155,639 | 548,160 | 28.4 |
+| BRAM 타일(36Kb) | 530 | 912 | 58.1 |
+| DSP | 1,136 | 2,520 | 45.1 |
+
+HLS 추정보다 LUT 가 훨씬 적다(추정 4코어 ~60% → 실제 35%). BRAM 은 어림값(57%)과 거의 같다.
+
+컨테이너에서 처음 돌렸을 때 Vivado 가 생성 HDL 머리말에 OS 이름을 여러 줄로 써 넣어 최상위 합성이 깨졌다.
+`lsb_release` 명령이 없어서였다 — Dockerfile 에 `lsb-release` 를 넣었다. 컨테이너의 apt 는 FlexLM 때문에
+치워 둔 libudev 를 찾다 죽으므로 `docker/apt-with-udev.sh` 를 거쳐 돌린다.
+
+**보드에 올리기 전에 알아 둘 것**
+
+- 부팅 때 PS 가 HPC0 포트 폭을 몇 비트로 정했는지(FPD_SLCR `AFI_FS`)는 사용자 공간에서 읽히지 않아 확인하지
+  못했다(읽으면 Bus error). 128비트가 아니면 데이터가 깨진다. 첫 보드 시험에서 단일 conv 로 먼저 본다.
+- 이 비트스트림은 ETRI 4코어와 같은 런타임 구성(`build_aarch64_multi`, 버퍼 15/18/17)을 써야 한다.
+
 ## 순서
 
 1. ~~**C 모델 이식·검증**~~ — 위 절. 랜덤 프로그램과 ResNet-18 conv 10층 모두 일치.
 2. ~~**HLS 합성**~~ — 위 절. IP 4개.
-3. **4코어 블록 디자인** — TVM `vivado.tcl` 기반, VTA 4개를 `0xA00n0000` 에, coherent 포트. `target=evta`
-   로 합성→배치배선→비트스트림.
+3. ~~**4코어 블록 디자인**~~ — 위 절. 300 MHz 비트스트림.
 4. **보드 시험** — 새 비트스트림으로 ResNet·GPT-2 를 돌려 ETRI 비트스트림 기준값과 비교.
 
-푸시하면 `csim hls` 를 차례로 돈다(약 2분). `smoke` (라이선스·도구 확인)는 수동 실행으로 돌린다.
+푸시하면 `csim hls` 를 차례로 돈다(약 2분). 커밋 메시지에 `[evta]` 가 있으면 `csim hls evta` 로 비트스트림까지
+만든다(약 30분). `smoke` (라이선스·도구 확인)는 수동 실행으로 돌린다.

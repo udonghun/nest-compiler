@@ -9,7 +9,8 @@ name: evta-synth
 #   target=csim   HLS C 모델(hls/vta.cc)을 ETRI 시뮬레이터·ResNet-18 conv 로 검증.
 #   target=hls    Vitis HLS 로 fetch/load/compute/store 네 IP 합성 (약 1분).
 #   푸시하면 "csim hls" 를 차례로 돈다.
-#   target=evta   4코어 EVTA (아직 설계 없음 — 들어오면 이 이름으로 돈다)
+#   target=evta   4코어 EVTA 비트스트림 (hw/evta4.tcl, 1~2시간). 커밋 메시지에 [evta] 가 있으면
+#                 푸시에서도 "csim hls evta" 로 돈다. 비트스트림은 산출물에 남는다.
 on:
   push:
     branches: [main, evta-hw]
@@ -19,7 +20,7 @@ on:
       target:
         description: "대상 (csim = C 모델 검증, hls = HLS 합성, smoke = 라이선스 확인용, evta = 4코어 EVTA)"
         type: choice
-        options: ["csim hls", "csim", "hls", "smoke", "evta"]
+        options: ["csim hls", "csim hls evta", "csim", "hls", "evta", "smoke"]
         default: "csim hls"
 
 permissions:
@@ -36,7 +37,7 @@ jobs:
       group: vivado-zcu
       cancel-in-progress: false
     env:
-      TARGET: ${{ inputs.target || 'csim hls' }}
+      TARGET: ${{ inputs.target || (contains(github.event.head_commit.message, '[evta]') && 'csim hls evta' || 'csim hls') }}
     steps:
       - uses: actions/checkout@v4
         with:

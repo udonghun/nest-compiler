@@ -159,6 +159,7 @@ void fetch(
   hls::stream<insn_T> &store_queue) {
 PRAGMA_HLS(HLS INTERFACE s_axilite port = insn_count bundle = CONTROL_BUS offset = VTA_FETCH_INSN_COUNT_OFFSET)
 #pragma HLS INTERFACE m_axi port = insns offset = slave bundle = ins_port
+PRAGMA_HLS(HLS INTERFACE s_axilite port = insns bundle = CONTROL_BUS offset = VTA_FETCH_INSN_ADDR_OFFSET)
 #pragma HLS INTERFACE axis port = load_queue
 #pragma HLS INTERFACE axis port = gemm_queue
 #pragma HLS INTERFACE axis port = store_queue
@@ -198,11 +199,13 @@ void load(
   bus_T wgt_mem[VTA_WGT_BUFF_DEPTH][WGT_MAT_AXI_RATIO]) {
 #pragma HLS INTERFACE m_axi port = inputs offset = slave bundle = data_port
 #pragma HLS INTERFACE m_axi port = weights offset = slave bundle = data_port
+PRAGMA_HLS(HLS INTERFACE s_axilite port = inputs bundle = CONTROL_BUS offset = VTA_LOAD_INP_ADDR_OFFSET)
+PRAGMA_HLS(HLS INTERFACE s_axilite port = weights bundle = CONTROL_BUS offset = VTA_LOAD_WGT_ADDR_OFFSET)
 #pragma HLS INTERFACE axis port = load_queue
 #pragma HLS INTERFACE axis port = g2l_dep_queue
 #pragma HLS INTERFACE axis port = l2g_dep_queue
-#pragma HLS INTERFACE bram port = wgt_mem
-#pragma HLS INTERFACE bram port = inp_mem
+#pragma HLS INTERFACE bram port = wgt_mem storage_type = ram_1p latency = 1
+#pragma HLS INTERFACE bram port = inp_mem storage_type = ram_1p latency = 1
 #pragma HLS INTERFACE s_axilite port = return bundle = CONTROL_BUS
 
   // Pop load instruction
@@ -452,17 +455,21 @@ void compute(
   bus_T inp_mem[VTA_INP_BUFF_DEPTH][INP_MAT_AXI_RATIO],
   bus_T wgt_mem[VTA_WGT_BUFF_DEPTH][WGT_MAT_AXI_RATIO],
   bus_T out_mem[VTA_ACC_BUFF_DEPTH][OUT_MAT_AXI_RATIO]) {
-PRAGMA_HLS(HLS INTERFACE s_axilite port = done bundle = CONTROL_BUS offset = VTA_COMPUTE_DONE_WR_OFFSET)
+// The ETRI runtime polls done at VTA_COMPUTE_DONE_RD_OFFSET (0x18). Vitis HLS makes a
+// write-only scalar an output register at the given offset, so put it there.
+PRAGMA_HLS(HLS INTERFACE s_axilite port = done bundle = CONTROL_BUS offset = VTA_COMPUTE_DONE_RD_OFFSET)
 #pragma HLS INTERFACE m_axi port = uops offset = slave bundle = uop_port
 #pragma HLS INTERFACE m_axi port = biases offset = slave bundle = data_port
+PRAGMA_HLS(HLS INTERFACE s_axilite port = uops bundle = CONTROL_BUS offset = VTA_COMPUTE_UOP_ADDR_OFFSET)
+PRAGMA_HLS(HLS INTERFACE s_axilite port = biases bundle = CONTROL_BUS offset = VTA_COMPUTE_BIAS_ADDR_OFFSET)
 #pragma HLS INTERFACE axis port = gemm_queue
 #pragma HLS INTERFACE axis port = l2g_dep_queue
 #pragma HLS INTERFACE axis port = s2g_dep_queue
 #pragma HLS INTERFACE axis port = g2l_dep_queue
 #pragma HLS INTERFACE axis port = g2s_dep_queue
-#pragma HLS INTERFACE bram port = inp_mem
-#pragma HLS INTERFACE bram port = wgt_mem
-#pragma HLS INTERFACE bram port = out_mem
+#pragma HLS INTERFACE bram port = inp_mem storage_type = ram_1p latency = 1
+#pragma HLS INTERFACE bram port = wgt_mem storage_type = ram_1p latency = 1
+#pragma HLS INTERFACE bram port = out_mem storage_type = ram_1p latency = 1
 #pragma HLS INTERFACE s_axilite port = return bundle = CONTROL_BUS
 
   // Micro-op storage
@@ -546,10 +553,11 @@ void store(
   hls::stream<bool> &s2g_dep_queue,
   bus_T out_mem[VTA_ACC_BUFF_DEPTH][OUT_MAT_AXI_RATIO]) {
 #pragma HLS INTERFACE m_axi port = outputs offset = slave bundle = data_port
+PRAGMA_HLS(HLS INTERFACE s_axilite port = outputs bundle = CONTROL_BUS offset = VTA_STORE_OUT_ADDR_OFFSET)
 #pragma HLS INTERFACE axis port = store_queue
 #pragma HLS INTERFACE axis port = g2s_dep_queue
 #pragma HLS INTERFACE axis port = s2g_dep_queue
-#pragma HLS INTERFACE bram port = out_mem
+#pragma HLS INTERFACE bram port = out_mem storage_type = ram_1p latency = 1
 #pragma HLS INTERFACE s_axilite port = return bundle = CONTROL_BUS
 
   // Pop store instruction

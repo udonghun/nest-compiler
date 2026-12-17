@@ -4,7 +4,7 @@
 #   in-container.sh smoke   작은 설계로 XCZU9EG 합성→배치배선→비트스트림 (라이선스 확인)
 #   in-container.sh csim    HLS C 모델 검증: 랜덤 프로그램 3000개 + ResNet-18 conv 10층
 #   in-container.sh hls     HLS 합성: fetch/load/compute/store 네 IP (Vitis HLS)
-#   in-container.sh evta    4코어 EVTA (설계가 들어오면)
+#   in-container.sh evta    4코어 EVTA 비트스트림 (HLS → hw/evta4.tcl → 배치배선, 1~2시간)
 #
 # 결과는 out/ 에: summary.md, vivado.log, 보고서. smoke 의 비트스트림은 지운다
 # (핀 배치가 없는 시험 설계라 보드에 올리면 안 된다).
@@ -127,7 +127,48 @@ case "$target" in
     } > out/summary.md
     exit $rc ;;
   evta)
-    echo "4코어 EVTA 설계는 아직 없다 (donghunyu/evta-hw/README.md 의 순서 2)." | tee out/summary.md
-    exit 1 ;;
+    # 4코어 EVTA 비트스트림: HLS IP 4개 → 블록 디자인(hw/evta4.tcl) → 합성·배치배선·비트스트림.
+    # 결과: out/evta4.bit, evta4.hwh, timing.txt, utilization.txt, result.txt, impl.log
+    # 타이밍(WNS)이 음수면 비트스트림이 있어도 실패로 친다 — 보드에 올리면 안 된다.
+    rc=0
+    freq=${EVTA_FREQ:-300}
+    set +u
+    # shellcheck disable=SC1090
+    source "$(ls /tools/Xilinx/*/Vitis/settings64.sh | head -1)"
+    set -u
+    rm -rf /tmp/evta_hls_e /tmp/evta_ipz /tmp/evta_impl
+    EVTA_HLS_DIR=hls EVTA_OUT=/tmp/evta_hls_e vitis-run --mode hls --tcl hls/csynth.tcl > out/hls.log 2>&1 || rc=$?
+    if grep -qE "^ERROR" out/hls.log; then rc=1; fi
+    mkdir -p /tmp/evta_ipz
+    cp /tmp/evta_hls_e/evta_*/soln/impl/ip/*.zip /tmp/evta_ipz/ 2>/dev/null || true
+    if [ $rc = 0 ]; then
+      EVTA_IP=/tmp/evta_ipz EVTA_OUT=/tmp/evta_impl EVTA_FREQ=$freq EVTA_JOBS=${EVTA_JOBS:-8} \
+        vivado -mode batch -nojournal -log out/impl.log -source hw/evta4.tcl > /dev/null 2>&1 || rc=$?
+      cp -a /tmp/evta_impl/export/. out/ 2>/dev/null || true
+    fi
+    wns=$(sed -n 's/^wns_ns //p' out/result.txt 2>/dev/null)
+    whs=$(sed -n 's/^whs_ns //p' out/result.txt 2>/dev/null)
+    [ -f out/evta4.bit ] || rc=1
+    if [ -n "$wns" ] && awk -v w="$wns" -v h="${whs:-0}" 'BEGIN{exit !(w < 0 || h < 0)}'; then rc=1; fi
+    secs=$(( $(date +%s) - start ))
+    {
+      echo
+      echo "| 항목 | 값 |"
+      echo "|---|---|"
+      echo "| 설계 | EVTA 4코어 (코어당 fetch/load/compute/store), 레지스터 0xA00n0000, 데이터 S_AXI_HPC0 (코히런트) |"
+      echo "| 칩 / 클록 | xczu9eg-ffvb1156-2-e / ${freq} MHz (pl_clk0 100 MHz → MMCM) |"
+      echo "| 결과 | $([ $rc = 0 ] && echo '**비트스트림 생성, 타이밍 만족**' || echo "**실패** (종료 코드 $rc)") |"
+      echo "| 타이밍 | WNS ${wns:-?} ns, WHS ${whs:-?} ns |"
+      echo "| 걸린 시간 | $((secs / 60)) 분 |"
+      echo
+      if [ -f out/utilization.txt ]; then
+        echo '```'
+        grep -E "^\| (CLB LUTs|CLB Registers|Block RAM Tile|DSPs) " out/utilization.txt | head -4
+        echo '```'
+      fi
+      errs=$(grep -hE "^(ERROR|CRITICAL WARNING)" out/hls.log out/impl.log 2>/dev/null | sort -u | head -15 || true)
+      if [ -n "$errs" ]; then echo; echo '```'; echo "$errs"; echo '```'; fi
+    } > out/summary.md
+    exit $rc ;;
   *) echo "모르는 target: $target"; exit 2 ;;
 esac

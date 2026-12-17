@@ -16,8 +16,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # Vivado 2026.1 supports Ubuntu 22.04. libtinfo5/libncurses5 are still
 # loaded by some Vivado tools; 22.04 has them, 24.04 does not.
+# lsb-release: Vivado 2026.1 writes the host OS into every generated HDL header; without
+# the lsb_release command it cuts /etc/os-release across lines and the Verilog breaks.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates locales sudo git make gcc g++ python3 python3-pip \
+        ca-certificates locales lsb-release sudo git make gcc g++ python3 python3-pip \
         unzip xz-utils file bc rsync curl wget iproute2 net-tools \
         libtinfo5 libncurses5 libtinfo6 libncursesw6 \
         libx11-6 libxext6 libxrender1 libxtst6 libxi6 libxft2 \
