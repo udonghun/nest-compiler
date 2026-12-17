@@ -122,10 +122,8 @@ case "$target" in
       echo "결과 $([ $rc = 0 ] && echo '**합성·IP 내보내기 성공**' || echo "**실패** (종료 코드 $rc)"), IP $(ls out/ip/*.zip 2>/dev/null | wc -l)/4 개"
       echo
       cat out/hls_report.md 2>/dev/null || true
-      echo
-      echo '```'
-      grep -E "^(ERROR|CRITICAL WARNING)" out/hls.log | sort -u | head -15 || true
-      echo '```'
+      errs=$(grep -E "^(ERROR|CRITICAL WARNING)" out/hls.log | sort -u | head -15 || true)
+      if [ -n "$errs" ]; then echo; echo '```'; echo "$errs"; echo '```'; fi
     } > out/summary.md
     exit $rc ;;
   evta)

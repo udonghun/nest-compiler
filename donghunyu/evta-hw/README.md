@@ -19,7 +19,7 @@ push (donghunyu/evta-hw/**)  ─▶  evta-synth.yml  ─▶  러너 sota-aip-syn
 | 설치 | Vitis 2026.1 (Vivado + Vitis HLS), 장치는 Zynq UltraScale+ MPSoC 만 |
 | 러너 | `sota-aip-synth` (라벨 `vivado-zcu`). 보드 러너와 따로 있어 합성이 길어도 보드 시험을 막지 않는다 |
 
-수동 실행: Actions → evta-synth → Run workflow → target (`csim` / `smoke` / `evta`).
+수동 실행: Actions → evta-synth → Run workflow → target (`csim hls` / `csim` / `hls` / `smoke` / `evta`).
 버튼은 이 워크플로가 포크 main 에 들어간 뒤에 보인다. 그 전에는 `evta-hw` 브랜치 푸시로 돈다.
 
 ## 왜 TVM VTA 를 고쳐 쓰나 (2026-12-17 조사)
@@ -54,7 +54,7 @@ ETRI 보드 형식(명령 256, uop 64, 기본값은 4코어 구성 16/15/18/17)�
 | GEMM reset 때 출력 버퍼에도 0 | TVM 은 reset 전 합을 출력 버퍼에 남긴다. ETRI 시뮬레이터는 0 을 저장한다 |
 | `vta()` 의 입력·가중치·출력 SRAM 을 static 으로 | FPGA 처럼 실행 사이에 내용이 남게 (시뮬레이션용 래퍼만 해당) |
 | ALU MUL (32비트 곱) | ETRI BNN 시뮬레이터와 같게. 비교 기준(비 BNN 시뮬레이터)에는 없어 검증은 안 됨 |
-| HLS `RESOURCE` → `BIND_STORAGE`/`BIND_OP` | 2026.1 HLS 에서 `RESOURCE` 가 빠졌다 |
+| HLS `RESOURCE` → `BIND_OP` (BRAM 인자의 `RAM_1P` 는 삭제) | 2026.1 HLS 에서 `RESOURCE` 가 빠졌고, 최상위 인자의 저장소 지정은 무시된다 |
 
 **검증** (`tb/`, `target=csim`): ETRI 커널 모양의 랜덤 프로그램(입력 패딩 로드, 가중치 로드, uop·bias 로드,
 reset, GEMM, ALU, store, 의존 토큰)을 만들어 **같은 프로그램을 두 형식으로 인코딩**한다.
@@ -91,12 +91,39 @@ conv1(7×7, 입력 3채널)은 빠져 있다. 컴파일러는 입력 채널이 1
   잘라 저장한다. ETRI 커널은 store 전에 항상 SHR·MIN·MAX 를 거친다.
 - 시프트 양이 32 이상일 때의 값은 실제 ETRI 하드웨어에서 확인하지 않았다 (시뮬레이터 x86 동작에 맞춤).
 
+## HLS 합성 (`hls/csynth.tcl`, `target=hls`) — 2026-12-17
+
+TVM `hls.tcl` 처럼 fetch / load / compute / store 를 IP 4개로 따로 합성하고 IP 카탈로그(zip)로 내보낸다.
+Vitis HLS 2026.1 은 `vitis_hls` 대신 `vitis-run --mode hls --tcl` 로 부르고, `-tclargs` 가 없어 인자는
+환경 변수(`EVTA_OUT`, `EVTA_PERIOD`, `EVTA_TOPS`)로 받는다. 메모리 나눔과 HLS 클록 목표(2 ns)는 TVM 의
+zcu104 설정을 따랐다 — 버퍼 크기가 ETRI 4코어 구성(15/18/17)과 같다.
+
+[실행 50007329235](https://github.com/udonghun/nest-compiler/actions/runs/50007329235), 76초, IP 4개 모두 생성:
+
+| 모듈 | 목표 / 추정 클록 | BRAM_18K | DSP | FF | LUT |
+|---|---|---|---|---|---|
+| fetch | 2.00 / 1.46 ns (685 MHz) | 15 | 0 | 1,628 | 1,609 |
+| load | 2.00 / 2.48 ns (403 MHz) | 8 | 0 | 3,458 | 6,102 |
+| compute | 2.00 / 2.50 ns (400 MHz) | 85 | 156 | 48,051 | 31,816 |
+| store | 2.00 / 1.46 ns (685 MHz) | 0 | 0 | 1,427 | 1,487 |
+| **코어 1개** | | 108 (5.9%) | 156 (6.2%) | 54,564 (10.0%) | 41,014 (15.0%) |
+
+- **GEMM 루프 II=1** (매 클록 uop 하나 = 8비트 곱셈 256개, DSP 128개), ALU 루프 II=2. TVM 설계와 같다.
+- 데이터·uop·명령·store 포트에서 AXI 버스트가 추론됐다.
+- 내보낸 BRAM 포트: 입력·출력 128비트, 가중치 1024비트 × 2뱅크. load 와 compute 의 포트가 짝이 맞아
+  블록 디자인에서 BRAM 을 공유할 수 있다 (TVM `vivado.tcl` 이 기대하는 모양).
+- 추정 클록 2.5 ns 는 HLS 목표 2 ns 를 못 맞춘 값이지만 400 MHz 상당이라 300 MHz 근처 구현에는 여유가 있다.
+  실제 타이밍은 배치배선 뒤에 본다.
+- **표에 없는 것:** 코어 사이에 두는 입력·가중치·출력 BRAM 은 블록 디자인에서 생긴다. 대략 코어당
+  BRAM_18K 150개(가중치 2 Mbit 가 대부분) — 합치면 코어당 ~260개, 4코어 ~1,040개(XCZU9EG 1,824개의 57%).
+  LUT 는 4코어 ~165k(60%)에 인터커넥트가 더해진다. 4코어가 들어갈 것으로 보이지만 넉넉하지는 않다.
+
 ## 순서
 
 1. ~~**C 모델 이식·검증**~~ — 위 절. 랜덤 프로그램과 ResNet-18 conv 10층 모두 일치.
-2. **4코어 블록 디자인** — TVM `vivado.tcl` 기반, VTA 4개를 `0xA00n0000` 에, coherent 포트. 그 전에 HLS
-   합성(csynth)으로 자원·타이밍을 본다.
-3. **합성** — `target=evta` 로 이 워크플로가 돈다.
+2. ~~**HLS 합성**~~ — 위 절. IP 4개.
+3. **4코어 블록 디자인** — TVM `vivado.tcl` 기반, VTA 4개를 `0xA00n0000` 에, coherent 포트. `target=evta`
+   로 합성→배치배선→비트스트림.
 4. **보드 시험** — 새 비트스트림으로 ResNet·GPT-2 를 돌려 ETRI 비트스트림 기준값과 비교.
 
-푸시 기본 대상은 `csim` 이다. `smoke` (라이선스·도구 확인)는 수동 실행으로 돌린다.
+푸시하면 `csim hls` 를 차례로 돈다(약 2분). `smoke` (라이선스·도구 확인)는 수동 실행으로 돌린다.
