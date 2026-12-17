@@ -39,10 +39,11 @@ case "${1:-}" in
       U=${ETRI_SRC:-$HOME/nestc-upstream/vta/vtalib}
       E=$HOSTWORK/ci/$RUN/etri
       [ -f "$U/lib/simulator/sim_driver.cc" ] || die "ETRI 시뮬레이터 소스가 없다 ($U)"
-      mkdir -p "$E/include/zcu102/vta" "$E/lib" "$E/3rdparty/dmlc-core" "$E/3rdparty/dlpack"
-      cp -a "$U/include/simulator" "$E/include/"
-      cp "$U/include/zcu102/vta/hw_spec.h" "$E/include/zcu102/vta/"
-      cp -a "$U/lib/simulator" "$E/lib/"
+      # 시뮬레이터, 보드 런타임(zcu102), conv 번들(VTABundle) — tb/ 와 tb/resnet/ 이 쓴다.
+      mkdir -p "$E/include" "$E/lib/Bundle" "$E/3rdparty/dmlc-core" "$E/3rdparty/dlpack"
+      cp -a "$U/include/simulator" "$U/include/zcu102" "$U/include/Bundle" "$E/include/"
+      cp -a "$U/lib/simulator" "$U/lib/zcu102" "$E/lib/"
+      cp "$U/lib/Bundle/VTABundle.cpp" "$E/lib/Bundle/"
       cp -a "$U/3rdparty/dmlc-core/include" "$E/3rdparty/dmlc-core/"
       cp -a "$U/3rdparty/dlpack/include" "$E/3rdparty/dlpack/"
     fi

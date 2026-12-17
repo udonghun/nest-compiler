@@ -2,7 +2,7 @@
 # vivado-zcu 컨테이너 안에서 돈다 (synth.sh run 이 부른다). 작업 디렉터리는 evta-hw 사본.
 #
 #   in-container.sh smoke   작은 설계로 XCZU9EG 합성→배치배선→비트스트림 (라이선스 확인)
-#   in-container.sh csim    HLS C 모델을 ETRI 시뮬레이터와 비교 (랜덤 프로그램 3000개)
+#   in-container.sh csim    HLS C 모델 검증: 랜덤 프로그램 3000개 + ResNet-18 conv 10층
 #   in-container.sh evta    4코어 EVTA (설계가 들어오면)
 #
 # 결과는 out/ 에: summary.md, vivado.log, 보고서. smoke 의 비트스트림은 지운다
@@ -46,35 +46,54 @@ case "$target" in
     } > out/summary.md
     exit $rc ;;
   csim)
-    # HLS C 모델(hls/vta.cc)을 ETRI 시뮬레이터와 비트 단위로 비교한다. ETRI 소스는
-    # synth.sh 가 ../etri 에 복사해 둔다 (저장소에는 없다).
-    rc=0
-    bash tb/build.sh ../etri /tmp/evta_tb > out/build.log 2>&1 || rc=$?
-    if [ $rc = 0 ]; then
+    # HLS C 모델(hls/vta.cc) 검증 두 가지. ETRI 소스는 synth.sh 가 ../etri 에 복사해 둔다
+    # (저장소에는 없다).
+    #  1) 랜덤 프로그램 3000개: HLS 모델 대 ETRI 시뮬레이터 (tb/)
+    #  2) ResNet-18 conv 10층: ETRI 번들 convolution_wo_tr 를 보드 런타임(256비트 명령)
+    #     → HLS 모델과 시뮬레이터 런타임으로 각각 돌려 출력 비교, CPU 참조 conv 와도 비교
+    #     (tb/resnet/)
+    rc1=0; rc2=0
+    bash tb/build.sh ../etri /tmp/evta_tb > out/build.log 2>&1 || rc1=$?
+    if [ $rc1 = 0 ]; then
       for seed in 1 2 3; do
         echo "== seed $seed" >> out/csim.log
-        /tmp/evta_tb 1000 $seed >> out/csim.log 2>&1 || rc=$?
+        /tmp/evta_tb 1000 $seed >> out/csim.log 2>&1 || rc1=$?
       done
-    else
-      tail -30 out/build.log
     fi
+    R=/tmp/evta_rn
+    rm -rf $R && mkdir -p $R/b $R/s
+    bash tb/resnet/build.sh ../etri $R >> out/build.log 2>&1 || rc2=$?
+    if [ $rc2 = 0 ]; then
+      $R/resnet_sim $R/s > out/resnet_sim.log 2>&1 || rc2=$?
+      $R/resnet_board $R/b > out/resnet_board.log 2>&1 || rc2=$?
+      for f in $R/b/*.bin; do
+        n=$(basename "$f")
+        if cmp -s "$f" "$R/s/$n"; then echo "same  $n"; else echo "DIFF  $n"; rc2=1; fi
+      done > out/resnet_cmp.txt
+      [ -s out/resnet_cmp.txt ] || rc2=1
+    fi
+    [ $rc1 = 0 ] && [ $rc2 = 0 ] && rc=0 || rc=1
+    [ $rc = 0 ] || tail -30 out/build.log
     secs=$(( $(date +%s) - start ))
     # 로그가 없을 때 grep 이 실패해도 pipefail 로 죽지 않게 한다.
     progs=$( (grep -oE '^programs [0-9]+' out/csim.log 2>/dev/null || true) | awk '{s+=$2} END {print s+0}')
     insns=$( (grep -oE 'insns [0-9]+' out/csim.log 2>/dev/null || true) | awk '{s+=$2} END {print s+0}')
+    same=$( (grep -c '^same' out/resnet_cmp.txt 2>/dev/null || true) | head -1)
+    ok() { [ "$1" = 0 ] && echo "$2" || echo "**실패** (종료 코드 $1)"; }
     {
       echo
       echo "| 항목 | 값 |"
       echo "|---|---|"
-      echo "| 비교 | HLS C 모델 (ETRI 보드 형식: 명령 256비트, uop 64비트) 대 ETRI NEST-C 시뮬레이터 |"
+      echo "| 모델 | HLS C 모델, ETRI 보드 형식 (명령 256비트, uop 64비트) |"
       echo "| 구성 | $(sed -n 's/^config: //p' out/csim.log 2>/dev/null | head -1) |"
-      echo "| 프로그램 | ${progs} 개 (시드 1~3), 명령 ${insns} 개 |"
-      echo "| 결과 | $([ $rc = 0 ] && echo '전부 일치' || echo "불일치 또는 빌드 실패 (종료 코드 $rc)") |"
+      echo "| 랜덤 프로그램 | ${progs} 개, 명령 ${insns} 개 — ETRI 시뮬레이터와 $(ok $rc1 '전부 일치') |"
+      echo "| ResNet-18 conv | ${same:-0}/10 층 출력이 시뮬레이터와 같음, CPU 참조 conv 와 $(ok $rc2 '전부 일치') |"
       echo "| 걸린 시간 | ${secs} 초 |"
       echo
       echo '```'
-      grep -E "^(== seed|programs|alu ops|RESULT|MISMATCH|FAIL)" out/csim.log 2>/dev/null | head -20 || true
-      [ $rc != 0 ] && [ ! -s out/csim.log ] && tail -15 out/build.log
+      grep -E "^(== seed|programs|RESULT|MISMATCH|FAIL)" out/csim.log 2>/dev/null | head -20 || true
+      echo
+      grep -vE "^INFO" out/resnet_board.log 2>/dev/null | sed -E 's/, (nonzero|[0-9]+ values|past-end)[^,|]*//g' | head -14 || true
       echo '```'
     } > out/summary.md
     exit $rc ;;

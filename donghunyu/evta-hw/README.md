@@ -52,6 +52,7 @@ ETRI 보드 형식(명령 256, uop 64, 기본값은 4코어 구성 16/15/18/17)�
 | 명령·uop 형식 → `evta_spec.h` | ETRI 런타임이 보드에 보내는 바이트 그대로 받기 위해 |
 | SHR: 시프트 양 32비트, 음수면 왼쪽 시프트 | TVM 은 하위 5비트를 **부호 있는** 값으로 읽어 16~31 시프트가 왼쪽 시프트가 된다. ETRI 시뮬레이터는 `x >> y` (y<0 이면 `x << -y`) |
 | GEMM reset 때 출력 버퍼에도 0 | TVM 은 reset 전 합을 출력 버퍼에 남긴다. ETRI 시뮬레이터는 0 을 저장한다 |
+| `vta()` 의 입력·가중치·출력 SRAM 을 static 으로 | FPGA 처럼 실행 사이에 내용이 남게 (시뮬레이션용 래퍼만 해당) |
 | ALU MUL (32비트 곱) | ETRI BNN 시뮬레이터와 같게. 비교 기준(비 BNN 시뮬레이터)에는 없어 검증은 안 됨 |
 | HLS `RESOURCE` → `BIND_STORAGE`/`BIND_OP` | 2026.1 HLS 에서 `RESOURCE` 가 빠졌다 |
 
@@ -66,6 +67,24 @@ reset, GEMM, ALU, store, 의존 토큰)을 만들어 **같은 프로그램을 �
 차이를 잡는다는 확인이다. ETRI 소스는 저장소에 넣지 않는다. `ci/synth.sh` 가 실행 때 서버
 `~/nestc-upstream/vta/vtalib` 에서 복사한다.
 
+**ResNet-18 conv 비교** (`tb/resnet/`, 같은 `target=csim` 에서 돈다): NEST-C 가 실제로 부르는 ETRI conv 커널
+`convolution_wo_tr`(`vta_lib lib/Bundle/VTABundle.cpp`)를 ResNet-18 의 VTA conv 10층 모양과 컴파일러의 타일
+스케줄(`include/Backends/VTA/VTASchedules.h`)로 돌린다. 같은 소스를 두 번 빌드한다.
+
+| 빌드 | 런타임 | 장치 |
+|---|---|---|
+| `resnet_board` | ETRI **보드** 런타임 (`lib/zcu102/api.cc`, 256비트 명령) | `fake_driver.cc` — `driver.h` 의 10개 함수를 HLS C 모델로 잇는다 |
+| `resnet_sim` | ETRI 시뮬레이터 런타임 (`lib/simulator/runtime.cc`, 128비트) | `sim_driver.cc` |
+
+입력이 같으므로 두 출력이 같아야 하고, VTA 레이아웃으로 짠 CPU 참조 conv(`(합 + bias) >> shift`, relu,
+int8 자르기)와도 같아야 한다. 2026-12-17 에 10층 모두 세 쪽이 바이트 단위로 같았다(출력 0 아닌 값 46~100%,
+값 128~256 가지 — 포화되지 않은 실제 결과). 보드 런타임이 보드에 보내는 명령 바이트를 그대로 HLS 모델이
+받아 돌린 것이라, 명령 형식과 의존 토큰 처리까지 확인된다.
+
+conv1(7×7, 입력 3채널)은 빠져 있다. 컴파일러는 입력 채널이 16 의 배수일 때만 conv 를 VTA 로 보내므로
+(`VTASave.cpp` 의 `srcDims[3] % 16 == 0`) conv1 은 CPU 에서 돈다. 16채널로 채워 억지로 VTA 커널에 넣으면 ETRI
+런타임이 두 쪽 다 segfault 한다 — HLS 모델과 무관하다.
+
 알려진 차이 (ETRI 런타임은 이렇게 쓰지 않으므로 시험에서 피했다):
 
 - ACC 로드 직후 GEMM/ALU 없이 바로 store 하면, HLS 는 출력 버퍼의 옛 값을, 시뮬레이터는 로드한 값을
@@ -74,7 +93,7 @@ reset, GEMM, ALU, store, 의존 토큰)을 만들어 **같은 프로그램을 �
 
 ## 순서
 
-1. ~~**C 모델 이식·검증**~~ — 위 절. 남은 것: NEST-C 가 실제 ResNet 층에서 내는 명령 흐름으로도 비교.
+1. ~~**C 모델 이식·검증**~~ — 위 절. 랜덤 프로그램과 ResNet-18 conv 10층 모두 일치.
 2. **4코어 블록 디자인** — TVM `vivado.tcl` 기반, VTA 4개를 `0xA00n0000` 에, coherent 포트. 그 전에 HLS
    합성(csynth)으로 자원·타이밍을 본다.
 3. **합성** — `target=evta` 로 이 워크플로가 돈다.
