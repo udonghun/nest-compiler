@@ -7,6 +7,9 @@
 #
 # Shared server: everything lives under ~/vivado-zcu and in one container.
 # CPU and memory are capped so a synthesis run never starves other users.
+#
+# The image moves libudev aside (see Dockerfile): with it, Vivado's license
+# check crashes in a container. Mounting the host's /run/udev does not help.
 set -euo pipefail
 
 NAME=vivado-zcu

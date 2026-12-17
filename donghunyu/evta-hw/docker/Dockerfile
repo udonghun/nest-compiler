@@ -26,6 +26,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && locale-gen en_US.UTF-8 \
     && rm -rf /var/lib/apt/lists/*
 
+# Vivado's license library (FlexLM) reads the MAC through libudev when it is
+# present, and in a container that path aborts with "realloc(): invalid
+# pointer" as soon as a node-locked license file exists (2026-12-17). Without
+# libudev FlexLM falls back to reading the interface directly and works.
+# dpkg-divert keeps the file moved aside even if a package reinstalls it.
+# Only JTAG tools (hw_server) want libudev, and this container never drives a cable.
+RUN dpkg-divert --local --rename --add /lib/x86_64-linux-gnu/libudev.so.1
+
 # Same uid as the host account, so files written to the volumes stay ours.
 ARG UID=1004
 ARG GID=1004

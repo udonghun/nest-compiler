@@ -9,10 +9,15 @@
 set -euo pipefail
 
 target=${1:?target}
-settings=$(ls /tools/Xilinx/*/Vivado/settings64.sh /tools/Xilinx/Vivado/*/settings64.sh 2>/dev/null | head -1)
+# 2026.1 은 /tools/Xilinx/2026.1/Vivado, 예전 배치는 /tools/Xilinx/Vivado/<판>. 없는 쪽 glob 은
+# ls 가 실패하므로 || true 가 없으면 pipefail 때문에 아무 말 없이 여기서 끝난다.
+settings=$(ls /tools/Xilinx/*/Vivado/settings64.sh /tools/Xilinx/Vivado/*/settings64.sh 2>/dev/null | head -1 || true)
 [ -n "$settings" ] || { echo "Vivado settings64.sh 를 못 찾았다"; exit 1; }
+# AMD 의 settings64.sh 는 비어 있는 PYTHONPATH 등을 그대로 읽어서 set -u 에 걸린다.
+set +u
 # shellcheck disable=SC1090
 source "$settings"
+set -u
 mkdir -p out
 start=$(date +%s)
 
