@@ -35,6 +35,14 @@ case "${1:-up}" in
         -v "$BASE/installer:/installer:ro" \
         "$IMAGE" >/dev/null
     fi
+    # Vivado 설치기가 root 로 한 번 돌리라는 OS 패키지 스크립트. 볼륨에 있어 이미지
+    # 빌드 때는 없으므로 컨테이너를 띄울 때 돌린다(이미 깔려 있으면 금방 끝난다).
+    # AMD 가 CRLF 로 배포해서 그대로는 bash 가 못 읽는다.
+    libs=/tools/Xilinx/2026.1/Vitis/scripts/installLibs.sh
+    if docker exec "$NAME" test -f "$libs"; then
+      docker exec -u 0 "$NAME" bash -c "apt-get update -qq >/dev/null && tr -d '\r' < $libs > /tmp/installLibs.sh && DEBIAN_FRONTEND=noninteractive bash /tmp/installLibs.sh >/tmp/installLibs.log 2>&1" \
+        && echo "   installLibs.sh 완료" || echo "   installLibs.sh 실패 (컨테이너 /tmp/installLibs.log)"
+    fi
     "$0" status ;;
   shell)
     exec docker exec -it "$NAME" bash ;;
