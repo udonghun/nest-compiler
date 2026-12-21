@@ -1,0 +1,75 @@
+name: evta-board
+
+# 우리가 합성한 4코어 EVTA 비트스트림(evta-synth 의 산출물 evta4.bit)을 ZCU102 에 올려
+# ResNet 보드 시험(donghunyu/resnet/ci/board-test.sh)을 그대로 돌린다. 끝나면 실패해도
+# ETRI 4코어 회로로 되돌린다. 설명: donghunyu/evta-hw/README.md
+#
+#   - evta-hw 브랜치에 커밋 메시지 [board] 가 든 푸시 (빈 커밋도 된다)
+#   - workflow_dispatch (이 파일이 포크 main 에 들어간 뒤): synth_run = 비트스트림을 만든 evta-synth 실행 번호
+on:
+  push:
+    branches: [evta-hw]
+  workflow_dispatch:
+    inputs:
+      synth_run:
+        description: "evta4.bit 를 만든 evta-synth 실행 번호 (Actions URL 의 runs/<번호>)"
+        default: "50019018384"
+
+permissions:
+  contents: read
+  actions: read      # 다른 실행(evta-synth)의 산출물을 받는다
+
+jobs:
+  evta-board:
+    if: github.repository == 'udonghun/nest-compiler' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[board]'))
+    runs-on: [self-hosted, linux, X64, zcu102]
+    timeout-minutes: 240
+    # 보드는 한 대다. resnet-board·gpt2 와 같은 줄에 서서 하나씩 돌고, 취소하지 않는다.
+    concurrency:
+      group: zcu102-board
+      cancel-in-progress: false
+    env:
+      SHA: ${{ github.sha }}
+      REPO_URL: https://github.com/${{ github.repository }}.git
+      SYNTH_RUN: ${{ inputs.synth_run || '50019018384' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            donghunyu/resnet
+            donghunyu/evta-hw
+      - name: 비트스트림 받기 (evta-synth 산출물)
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ env.SYNTH_RUN }}
+          github-token: ${{ github.token }}
+          pattern: evta-synth-*
+          merge-multiple: true
+          path: synth
+      - name: 보드 접속 준비
+        run: bash donghunyu/resnet/ci/board-test.sh setup
+      - name: 컴파일러 빌드 (서버)
+        run: bash donghunyu/resnet/ci/board-test.sh compiler
+      - name: 보드 런타임 빌드
+        timeout-minutes: 40
+        run: bash donghunyu/resnet/ci/board-test.sh runtime
+      - name: 새 비트스트림 보드로 복사
+        run: bash donghunyu/evta-hw/board/upload-bit.sh synth/evta/evta4.bit "$SYNTH_RUN"
+      # 이 단계부터 우리 회로가 올라가고 VTA 가 열린다. 취소하지 않는다.
+      - name: 코어 1개 (우리 회로, VTA)
+        run: bash donghunyu/resnet/ci/board-test.sh single
+      - name: 멀티 EVTA (우리 회로, VTA)
+        run: bash donghunyu/resnet/ci/board-test.sh multi
+      - name: ETRI 4코어 회로로 되돌리기
+        if: always()
+        run: bash donghunyu/resnet/ci/board-test.sh restore
+      - name: 요약
+        if: always()
+        run: bash donghunyu/resnet/ci/board-test.sh summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evta-board-logs-${{ github.run_id }}
+          path: logs/
+          retention-days: 30
+          if-no-files-found: ignore

@@ -166,7 +166,27 @@ HLS 추정보다 LUT 가 훨씬 적다(추정 4코어 ~60% → 실제 35%). BRAM
 1. ~~**C 모델 이식·검증**~~ — 위 절. 랜덤 프로그램과 ResNet-18 conv 10층 모두 일치.
 2. ~~**HLS 합성**~~ — 위 절. IP 4개.
 3. ~~**4코어 블록 디자인**~~ — 위 절. 300 MHz 비트스트림.
-4. **보드 시험** — 새 비트스트림으로 ResNet·GPT-2 를 돌려 ETRI 비트스트림 기준값과 비교.
+4. **보드 시험** — 새 비트스트림으로 ResNet·GPT-2 를 돌려 ETRI 비트스트림 기준값과 비교. 아래 절.
 
 푸시하면 `csim hls` 를 차례로 돈다(약 2분). 커밋 메시지에 `[evta]` 가 있으면 `csim hls evta` 로 비트스트림까지
 만든다(약 30분). `smoke` (라이선스·도구 확인)는 수동 실행으로 돌린다.
+
+## 보드 시험 (`evta-board.yml`) — 준비됨, 아직 돌리지 않음
+
+ResNet 보드 시험(`donghunyu/resnet/ci/board-test.sh`)을 그대로 쓰고 회로만 바꾼다.
+
+1. evta-synth 실행의 산출물에서 `evta4.bit` 를 받는다(기본 실행 50019018384, sha256 `45117807…`).
+2. 컴파일러·보드 런타임 빌드 → 비트스트림을 보드 `/home/xilinx/bitstreams/evta4-<실행>.bit` 로 복사(해시 확인).
+3. `board-bitstream.sh file` 로 올리고 네 코어 × 네 단계, 16개 제어 레지스터가 모두 idle 인지 읽어 본다.
+4. ResNet-18/50 코어 1개(정답·확신도·속도), ResNet-18 4코어·ResNet-50 3코어(처리량·CMA·커널 oops).
+5. **실패해도 마지막에 ETRI 4코어 회로로 되돌린다**(`board-test.sh restore`).
+
+돌리는 법: `evta-hw` 브랜치에 커밋 메시지에 `[board]` 가 든 커밋을 푸시한다(빈 커밋도 된다). 포크 main 에
+들어간 뒤에는 Actions → evta-board → Run workflow(evta-synth 실행 번호 입력).
+
+비교 기준(ETRI 4코어 회로): ResNet-18 코어 1개 확신도 0.478113·장당 91.5 ms, ResNet-50 420 ms, ResNet-18 4코어
+23.58 img/s. 먼저 볼 위험은 HPC0 포트 폭(128비트가 아니면 답이 틀린다)과, 회로가 AXI 응답을 못 하면 레지스터
+읽기에서 보드가 멎을 수 있다는 점이다(그때는 전원을 껐다 켜야 한다).
+
+`resnet-board` 는 이제 `donghunyu/evta-hw/**`·`evta-*.yml` 만 바뀐 푸시에서는 돌지 않는다. 12/17 에는 evta-hw
+푸시 7번마다 40분짜리 ResNet 보드 시험이 같이 돌았다(전부 통과, ETRI 회로).

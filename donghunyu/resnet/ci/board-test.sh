@@ -6,7 +6,11 @@
 #   board-test.sh runtime    보드 ~/nest-compiler-sota 를 이 커밋으로 바꿔 vtalib(4코어용) 빌드
 #   board-test.sh single     코어 1개: ResNet-18/50 정답(cat 281, dog 207, zebra 340)과 속도   ← VTA 사용
 #   board-test.sh multi      멀티 EVTA: ResNet-18 4코어, ResNet-50 3코어 처리량·CMA·커널 oops  ← VTA 사용
+#   board-test.sh restore    ETRI 4코어 회로로 되돌린다 (BITSTREAM 을 바꿔 시험한 뒤)
 #   board-test.sh summary    결과 요약을 실행 페이지 Summary 에 쓴다
+#
+# BITSTREAM (선택): board-bitstream.sh 에 넘길 인자. 기본 multi(ETRI 4코어). 우리가 합성한
+#   회로를 시험할 때는 "file /home/xilinx/bitstreams/<이름>.bit <sha256>" (evta-board.yml).
 #
 # single / multi 실행 중에는 취소하지 않는다. VTA 가 열린 채 끊기면 CMA 가 반납되지 않아 보드를 재부팅해야 한다.
 #
@@ -99,7 +103,8 @@ single() {
   cd "$R"
   scp scripts/board-build-run.sh scripts/board-bitstream.sh scripts/board-multi-run.sh \
     scripts/board-setup-multi.sh board:/home/xilinx/
-  ssh board "chmod +x /home/xilinx/board-*.sh; /home/xilinx/board-bitstream.sh multi"
+  ssh board "chmod +x /home/xilinx/board-*.sh; /home/xilinx/board-bitstream.sh ${BITSTREAM:-multi}" \
+    2>&1 | tee "$LOGS/bitstream.log"
   : > "$LOGS/summary.md"
   local fail=0 m n v
   for m in $SINGLE_MODELS; do
@@ -126,6 +131,14 @@ multi() {
   done
 }
 
+# 시험한 회로가 무엇이든 ETRI 4코어로 되돌린다. VTA 가 아직 열려 있으면
+# board-bitstream.sh 가 거부한다(그때는 보드를 재부팅해야 한다).
+restore() {
+  cd "$R"
+  scp scripts/board-bitstream.sh board:/home/xilinx/
+  ssh board "chmod +x /home/xilinx/board-bitstream.sh; /home/xilinx/board-bitstream.sh multi"
+}
+
 summary() {
   {
     echo '### ResNet 보드 시험 (ZCU102)'
@@ -137,6 +150,6 @@ summary() {
 }
 
 case "${1:-}" in
-  setup|compiler|runtime|single|multi|summary) "$1" ;;
-  *) sed -n '2,13p' "$0" >&2; exit 2 ;;
+  setup|compiler|runtime|single|multi|restore|summary) "$1" ;;
+  *) sed -n '2,17p' "$0" >&2; exit 2 ;;
 esac

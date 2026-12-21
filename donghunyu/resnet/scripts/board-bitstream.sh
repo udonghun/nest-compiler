@@ -3,6 +3,10 @@
 #
 #   scripts/board-bitstream.sh multi    ETRI 공개 4코어 EVTA (2026-11-30 부터 부팅 기본)
 #   scripts/board-bitstream.sh single   원래 부팅 회로였던 단일 VTA (손으로 실험할 때만)
+#   scripts/board-bitstream.sh file <경로.bit> [sha256]
+#                                        그 밖의 4코어 회로 (우리가 합성한 EVTA, evta-board 시험).
+#                                        ETRI 4코어와 같은 주소에 코어 4개가 있어야 한다. 쓴 뒤에는
+#                                        multi 로 되돌린다.
 #
 # 단일 VTA(/root/bitstream/vta.bit, vta_wrapper 2020/08/04)는 코어 0 만 있다.
 # 그 위에서 코어 1~3 주소(0xA001xxxx~0xA003xxxx)를 건드리면 SError 로 스레드가
@@ -31,6 +35,11 @@ MULTI_URL=https://media.githubusercontent.com/media/etri/nest-data/master/bitstr
 case "$MODE" in
   single) BIT=$SINGLE ;;
   multi)  BIT=$MULTI ;;
+  file)   BIT=${2:?비트스트림 경로}
+          [ -f "$BIT" ] || { echo "== 실패  $BIT 가 없다" >&2; exit 1; }
+          if [ -n "${3:-}" ] && [ "$(sha256sum "$BIT" | cut -d' ' -f1)" != "$3" ]; then
+            echo "== 실패  $BIT 의 해시가 $3 이 아니다" >&2; exit 1
+          fi ;;
   *) sed -n '2,6p' "$0" >&2; exit 2 ;;
 esac
 
@@ -67,9 +76,14 @@ echo "   fpga $STATE"
 [ "$STATE" = operating ] || { echo "== 실패  FPGA 가 operating 이 아니다" >&2; exit 1; }
 
 # 코어 0 은 어느 비트스트림에나 있다. multi 일 때만 코어 1~3 을 읽는다 —
-# single 에서 읽으면 그 자체가 SError 를 낸다.
+# single 에서 읽으면 그 자체가 SError 를 낸다. file 은 네 코어의 네 단계
+# (fetch/load/compute/store, 0x1000 간격) 제어 레지스터를 모두 읽는다.
 ADDRS="0xA0000000"
 [ "$MODE" = multi ] && ADDRS="0xA0000000 0xA0010000 0xA0020000 0xA0030000"
+if [ "$MODE" = file ]; then
+  ADDRS=""
+  for c in 0 1 2 3; do for s in 0 1 2 3; do ADDRS="$ADDRS $(printf '0x%08X' $((0xA0000000 + 0x10000 * c + 0x1000 * s)))"; done; done
+fi
 for a in $ADDRS; do
   v=$(sudo python3 -c "
 import mmap,os,struct,sys
@@ -78,7 +92,12 @@ m=mmap.mmap(fd,0x1000,mmap.MAP_SHARED,mmap.PROT_READ,offset=a)
 print('%08x'%struct.unpack('<I',m[0:4])[0])
 " "$a")
   echo "   $a  ctrl=$v"
+  # 막 올린 HLS 코어는 ap_idle(비트 2)이 켜져 있어야 한다. 아니면 클록·리셋이 안 돌고 있다.
+  if [ "$MODE" = file ] && [ $(( 0x$v & 0x4 )) = 0 ]; then
+    echo "== 실패  $a 가 idle 이 아니다 (클록·리셋 확인)" >&2; IDLE_FAIL=1
+  fi
 done
+[ -z "${IDLE_FAIL:-}" ] || exit 1
 OOPS_AFTER=$(sudo dmesg | grep -c 'Internal error: Oops' || true)
 if [ "$OOPS_AFTER" -gt "$OOPS_BEFORE" ]; then
   echo "== 실패  코어 레지스터를 읽다가 커널 oops 가 났다" >&2
