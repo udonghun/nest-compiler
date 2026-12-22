@@ -19,6 +19,7 @@
 #include "VTAFunction.h"
 
 #include "VTACodeGen/VTASaver.h"
+#include "../VTACommon/VTAFullyConnected.h"
 #include "../VTACommon/VTARequantRounding.h"
 #include "glow/Backend/BackendUtils.h"
 #include "glow/CodeGen/MemoryAllocator.h"
@@ -113,6 +114,11 @@ bool VTA::isOpSupported(const NodeInfo &NI) const {
                  ElemKind::Int16QTy ||
              NI.getInElemTy(FullyConnectedNode::BiasIdx) ==
                  ElemKind::Int32QTy));
+
+  case Kinded::Kind::MatMulNodeKind:
+    // Only with constant weights: transformPostLowering makes these
+    // FullyConnected nodes and rejects the others.
+    return NI.allInputsAndOutputsHaveSameElemKind({ElemKind::Int8QTy});
 
   case Kinded::Kind::MaxPoolNodeKind:
     return NI.allInputsAndOutputsHaveSameElemKind(
@@ -620,7 +626,19 @@ VTA::transformPostLowering(Function *F, CompilationContext &cctx,
       changed |= channelwiseQuantizeFloatBias(F, *channelwiseConv);
     } else if (auto *fullyConnected =
                    llvm::dyn_cast<FullyConnectedNode>(&node)) {
-      changed |= quantizeFCFloatBias(F, *fullyConnected);
+      // Quantizing the bias makes a new node, which this loop visits later.
+      if (quantizeFCFloatBias(F, *fullyConnected)) {
+        changed = true;
+      } else {
+        changed |= convertFCToVTAConv(F, *fullyConnected);
+      }
+    } else if (auto *MM = llvm::dyn_cast<MatMulNode>(&node)) {
+      if (convertMatMulToFC(F, *MM)) {
+        changed = true;
+      } else if (MM->getResult().getNumUsers()) {
+        return MAKE_ERR("VTA supports MatMul only with constant weights: " +
+                        MM->getName().str());
+      }
     } else if (auto *rowwiseFC =
                    llvm::dyn_cast<RowwiseQuantizedFullyConnectedNode>(&node)) {
       changed |= quantizeRQFCFloatBias(F, *rowwiseFC);

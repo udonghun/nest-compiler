@@ -223,6 +223,18 @@ int getExpofPowerofTwo(int x) {
   return n;
 }
 
+/// \returns the tile arguments for a convolution that VTASchedules.h has no
+/// entry for. A fully connected layer is a 1x1 convolution over a one-row image
+/// (see VTACommon/VTAFullyConnected.h). 14 wide tiles would only split its rows
+/// into more calls, so take up to 128: the runtime pads a tile to at least 7
+/// rows, and one half of the VTA input buffer holds 1024 vectors.
+static std::string defaultTileArgs(dim_t outH, dim_t outW, dim_t KH, dim_t KW) {
+  if (outH == 1 && KH == 1 && KW == 1 && outW > 14) {
+    return ", 1, 1, " + std::to_string(std::min<dim_t>(outW, 128)) + ", ";
+  }
+  return ", 1, 14, 14, ";
+}
+
 void saveFloatConvolutionInst(const glow::ConvolutionInst *Inst,
                               std::string *bundle, VTASaveContext *ctx) {
   auto pad = Inst->getPads();
@@ -2203,7 +2215,7 @@ void generateVTAConvolutionCall(const glow::ConvolutionInst *Inst,
   }
 
   if (!isTuned) {
-    bundle->append(", 1, 14, 14, ");
+    bundle->append(defaultTileArgs(dest->dims()[1], dest->dims()[2], KH, KW));
     bundle->append(std::to_string(ctx->getIdxMultiEVTA()));
   }
 #endif
@@ -2341,7 +2353,7 @@ void generateEVTAConvolutionCall(const glow::VTAConvolutionInst *Inst,
   }
 
   if (!isTuned) {
-    bundle->append(", 1, 14, 14, ");
+    bundle->append(defaultTileArgs(dest->dims()[2], dest->dims()[3], KH, KW));
     bundle->append(std::to_string(ctx->getIdxMultiEVTA()));
   }
 

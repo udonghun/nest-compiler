@@ -14,6 +14,8 @@
 #ifndef NESTC_BACKENDS_VTACOMMON_VTAREQUANTROUNDING_H
 #define NESTC_BACKENDS_VTACOMMON_VTAREQUANTROUNDING_H
 
+#include "glow/Base/Type.h"
+
 namespace glow {
 
 class Function;
@@ -38,6 +40,20 @@ bool foldVTARequantRounding(Function *F, ConvolutionNode &CN);
 /// constant of \p CN to inputScale * filterScale in that case. Call before
 /// foldVTARequantRounding. \returns true if \p CN was changed.
 bool alignVTAConvBiasScale(Function *F, ConvolutionNode &CN);
+
+/// \returns the right shift VTA uses to rescale the int32 accumulator of a
+/// convolution (or fully connected layer) with these operand types, or -1 if
+/// the types do not fit VTA: int8 with an int32 bias, zero offsets, bias scale
+/// equal to inputScale * filterScale, and a power-of-2 rescale above 1.
+int getVTARequantShift(TypeRef inTy, TypeRef filterTy, TypeRef biasTy,
+                       TypeRef outTy);
+
+/// \returns true if -vta-round-requant is set.
+bool isVTARoundRequantEnabled();
+
+/// Adds 2^(\p shift - 1) to the int32 bias constant of \p CN, whatever
+/// -vta-round-requant says. \returns false if the bias is not a Constant.
+bool addVTARoundingToBias(Function *F, ConvolutionNode &CN, int shift);
 
 } // namespace glow
 

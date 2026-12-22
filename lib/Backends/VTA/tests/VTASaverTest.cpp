@@ -1537,3 +1537,113 @@ TEST(VTASaverTest, softMaxTest) {
   inferSoftMaxNet(&inputs, &out2, "VTA");
   out2.toBin("vtaSoftMaxTestGolden");
 }
+
+
+namespace {
+
+/// An int8 layer [S, K] x [K, N] + bias with constant weights, as a
+/// FullyConnected or (without the bias) as a MatMul node.
+struct FCLayer {
+  Tensor in, weights, bias;
+  float outScale;
+
+  FCLayer(dim_t S, dim_t K, dim_t N, float outScale = 1.0 / 4)
+      : in(ElemKind::Int8QTy, {S, K}, 1.0 / 8, 0),
+        weights(ElemKind::Int8QTy, {K, N}, 1.0 / 128, 0),
+        bias(ElemKind::Int32QTy, {N}, 1.0 / 1024, 0), outScale(outScale) {
+    PseudoRNG PRNG;
+    in.getHandle<int8_t>().randomize(-128, 127, PRNG);
+    weights.getHandle<int8_t>().randomize(-30, 30, PRNG);
+    bias.getHandle<int32_t>().randomize(-3000, 3000, PRNG);
+  }
+
+  Placeholder *build(Function *F, bool matMul) {
+    Module &M = *F->getParent();
+    const dim_t S = in.dims()[0], N = weights.dims()[1];
+    auto *inP = M.createPlaceholder(&in.getType(), "in", false);
+    auto *W = M.createConstant("w", weights);
+    TypeRef OT = M.uniqueType(ElemKind::Int8QTy, {S, N}, outScale, 0);
+    auto *outP = M.createPlaceholder(OT, "out", false);
+    if (matMul) {
+      F->createSave("ret", F->createMatMul("mm", OT, inP, W), outP);
+    } else {
+      auto *B = M.createConstant("b", bias);
+      F->createSave("ret", F->createFullyConnected("fc", inP, W, B, OT, 1),
+                    outP);
+    }
+    return inP;
+  }
+
+  /// \returns how many nodes of \p kind are left after optimizing for VTA.
+  size_t countAfterOptimize(Kinded::Kind kind, bool matMul = false) {
+    Module M;
+    Function *F = M.createFunction("main");
+    build(F, matMul);
+    std::unique_ptr<Backend> backend(createBackend("VTA"));
+    CompilationContext cctx;
+    EXIT_ON_ERR(::glow::optimizeFunction(F, *backend, cctx));
+    size_t n = 0;
+    for (auto &node : F->getNodes()) {
+      // With NESTC_EVTA_GRAPH_OPT, convolutions end up as VTAConvolution.
+      n += node.getKind() == kind ||
+           (kind == Kinded::Kind::ConvolutionNodeKind &&
+            node.getKind() == Kinded::Kind::VTAConvolutionNodeKind);
+    }
+    return n;
+  }
+
+  /// Runs the layer on VTAInterpreter and compares it with what the VTA
+  /// accumulator does: add the bias and half a step, shift right, clip.
+  void checkValues(int shift, bool matMul = false) {
+    ExecutionEngine EE("VTAInterpreter");
+    Function *F = EE.getModule().createFunction("main");
+    PlaceholderBindings bindings;
+    auto *inP = build(F, matMul);
+    auto *outP = EE.getModule().getPlaceholderByNameSlow("out");
+    bindings.allocate(inP)->assign(&in);
+    auto *out = bindings.allocate(outP);
+    EE.compile(CompilationMode::Infer);
+    EE.run(bindings);
+
+    auto IH = in.getHandle<int8_t>(), WH = weights.getHandle<int8_t>();
+    auto BH = bias.getHandle<int32_t>();
+    auto OH = out->getHandle<int8_t>();
+    for (dim_t s = 0; s < in.dims()[0]; s++) {
+      for (dim_t n = 0; n < weights.dims()[1]; n++) {
+        int32_t sum = (matMul ? 0 : BH.at({n})) + (1 << (shift - 1));
+        for (dim_t k = 0; k < weights.dims()[0]; k++) {
+          sum += int32_t(IH.at({s, k})) * WH.at({k, n});
+        }
+        ASSERT_EQ(std::min(127, std::max(-128, sum >> shift)), OH.at({s, n}))
+            << "row " << s << " output " << n;
+      }
+    }
+  }
+};
+
+} // namespace
+
+TEST(VTASaverTest, fcToVTAConv) {
+  FCLayer layer(/* S */ 20, /* K */ 64, /* N */ 48);
+  EXPECT_EQ(0u, layer.countAfterOptimize(Kinded::Kind::FullyConnectedNodeKind));
+  EXPECT_EQ(1u, layer.countAfterOptimize(Kinded::Kind::ConvolutionNodeKind));
+  layer.checkValues(/* shift */ 8);
+}
+
+TEST(VTASaverTest, matMulToVTAConv) {
+  FCLayer layer(/* S */ 20, /* K */ 64, /* N */ 48);
+  EXPECT_EQ(0u, layer.countAfterOptimize(Kinded::Kind::MatMulNodeKind, true));
+  EXPECT_EQ(1u,
+            layer.countAfterOptimize(Kinded::Kind::ConvolutionNodeKind, true));
+  layer.checkValues(/* shift */ 8, /* matMul */ true);
+}
+
+TEST(VTASaverTest, fcStaysOnCPU) {
+  // Channels not in blocks of 16, and a rescale that is not a power of 2.
+  FCLayer outputs40(4, 64, 40), inputs40(4, 40, 64), scale(4, 64, 48, 0.3);
+  for (FCLayer *layer : {&outputs40, &inputs40, &scale}) {
+    EXPECT_EQ(1u,
+              layer->countAfterOptimize(Kinded::Kind::FullyConnectedNodeKind));
+    EXPECT_EQ(0u, layer->countAfterOptimize(Kinded::Kind::ConvolutionNodeKind));
+  }
+}

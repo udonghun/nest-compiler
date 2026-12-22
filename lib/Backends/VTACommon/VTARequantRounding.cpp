@@ -33,35 +33,22 @@ static llvm::cl::opt<bool> vtaRoundRequantOpt(
                    "folding 2^(shift-1) into the int32 bias"),
     llvm::cl::init(false));
 
-bool glow::foldVTARequantRounding(Function *F, ConvolutionNode &CN) {
-  if (!vtaRoundRequantOpt) {
-    return false;
-  }
+bool glow::isVTARoundRequantEnabled() { return vtaRoundRequantOpt; }
 
-  TypeRef inTy = CN.getInput().getType();
-  TypeRef filterTy = CN.getFilter().getType();
-  TypeRef outTy = CN.getResult().getType();
-  TypeRef biasTy = CN.getBias().getType();
+int glow::getVTARequantShift(TypeRef inTy, TypeRef filterTy, TypeRef biasTy,
+                             TypeRef outTy) {
   if (inTy->getElementType() != ElemKind::Int8QTy ||
       filterTy->getElementType() != ElemKind::Int8QTy ||
       outTy->getElementType() != ElemKind::Int8QTy ||
       biasTy->getElementType() != ElemKind::Int32QTy) {
-    return false;
-  }
-
-  // Same conditions as the VTA path in VTAInterpreterNodes.cpp and
-  // VTASave.cpp (NHWC input, group 1, no dilation, channels in blocks of 16,
-  // zero offsets, power-of-2 rescale). Scales are compared exactly the way
-  // they are there.
-  if (CN.getGroup() != 1 || CN.getDilation()[0] != 1 ||
-      CN.getDilation()[1] != 1 || inTy->dims()[3] % 16 != 0 ||
-      outTy->dims()[3] % 16 != 0) {
-    return false;
+    return -1;
   }
   if (inTy->getOffset() != 0 || filterTy->getOffset() != 0 ||
       outTy->getOffset() != 0 || biasTy->getOffset() != 0) {
-    return false;
+    return -1;
   }
+  // Scales are compared exactly the way VTAInterpreterNodes.cpp and
+  // VTASave.cpp do.
   float inScale = 1 / inTy->getScale();
   float filterScale = 1 / filterTy->getScale();
   float biasScale = 1 / biasTy->getScale();
@@ -69,18 +56,18 @@ bool glow::foldVTARequantRounding(Function *F, ConvolutionNode &CN) {
   float matMulScale = inScale * filterScale;
   float scale = matMulScale / outScale;
   if (biasScale != matMulScale || !(scale > 1)) {
-    return false;
+    return -1;
   }
-  unsigned shift = 0;
+  int shift = 0;
   float tempScale = 1.0;
   while (tempScale < scale) {
     tempScale *= 2;
     shift++;
   }
-  if (tempScale != scale) {
-    return false;
-  }
+  return tempScale == scale ? shift : -1;
+}
 
+bool glow::addVTARoundingToBias(Function *F, ConvolutionNode &CN, int shift) {
   auto *biasC = llvm::dyn_cast<Constant>(CN.getBias().getNode());
   if (!biasC) {
     return false;
@@ -98,6 +85,26 @@ bool glow::foldVTARequantRounding(Function *F, ConvolutionNode &CN) {
   }
   CN.setNthInput(ConvolutionNode::BiasIdx, rounded);
   return true;
+}
+
+bool glow::foldVTARequantRounding(Function *F, ConvolutionNode &CN) {
+  if (!vtaRoundRequantOpt) {
+    return false;
+  }
+
+  // Same conditions as the VTA path in VTAInterpreterNodes.cpp and
+  // VTASave.cpp (NHWC input, group 1, no dilation, channels in blocks of 16,
+  // zero offsets, power-of-2 rescale).
+  TypeRef inTy = CN.getInput().getType();
+  TypeRef outTy = CN.getResult().getType();
+  int shift = getVTARequantShift(inTy, CN.getFilter().getType(),
+                                 CN.getBias().getType(), outTy);
+  if (shift < 0 || CN.getGroup() != 1 || CN.getDilation()[0] != 1 ||
+      CN.getDilation()[1] != 1 || inTy->dims()[3] % 16 != 0 ||
+      outTy->dims()[3] % 16 != 0) {
+    return false;
+  }
+  return addVTARoundingToBias(F, CN, shift);
 }
 
 bool glow::alignVTAConvBiasScale(Function *F, ConvolutionNode &CN) {

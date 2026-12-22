@@ -17,6 +17,7 @@
 
 #include "VTAInterpreter.h"
 #include "VTAInterpreterFunction.h"
+#include "../VTACommon/VTAFullyConnected.h"
 #include "../VTACommon/VTARequantRounding.h"
 
 #include "glow/Backend/BackendUtils.h"
@@ -1279,7 +1280,14 @@ Expected<bool> VTAInterpreter::transformPostLowering(
       changed |= channelwiseQuantizeFloatBias(F, *channelwiseConv);
     } else if (auto *fullyConnected =
                    llvm::dyn_cast<FullyConnectedNode>(&node)) {
-      changed |= quantizeFCFloatBias(F, *fullyConnected);
+      // Quantizing the bias makes a new node, which this loop visits later.
+      if (quantizeFCFloatBias(F, *fullyConnected)) {
+        changed = true;
+      } else {
+        changed |= convertFCToVTAConv(F, *fullyConnected);
+      }
+    } else if (auto *MM = llvm::dyn_cast<MatMulNode>(&node)) {
+      changed |= convertMatMulToFC(F, *MM);
     } else if (auto *rowwiseFC =
                    llvm::dyn_cast<RowwiseQuantizedFullyConnectedNode>(&node)) {
       changed |= quantizeRQFCFloatBias(F, *rowwiseFC);
