@@ -303,6 +303,7 @@ static size_t symoff(BundleConfig *c, const char *nm) {
   fprintf(stderr, "심볼 없음 %s\n", nm); exit(4);
 }
 
+static double STREAM_MS = 0;  // 스트리밍 층을 CMA 에 올리고 내리는 데 쓴 시간 (VTA 층 시간에 포함됨)
 // 층 실행: in[S*K] -> out[S*N].
 static void lin(int li, const float *in, float *out) {
   Layer &l = L[li];
@@ -323,9 +324,13 @@ static void lin(int li, const float *in, float *out) {
   // VTA(또는 CPU) 번들. R8: 입력은 s 로 나누고 출력은 t 를 곱한다.
   float *x = (float *)(l.m + l.xoff);
   for (int r = 0; r < S; r++) for (int k = 0; k < l.K; k++) x[r * l.K + k] = in[r * l.K + k] / l.s[k];
+  double tl = now();
   if (l.stream && l.load) l.load(l.c);
+  double tr = now();
   int rc = l.run(l.c, l.m, l.a);
+  double td = now();
   if (l.stream && l.dest) l.dest();
+  if (l.stream) STREAM_MS += (tr - tl) + (now() - td);
   if (rc != 0) fprintf(stderr, "  (경고) %s 반환 %d\n", l.name, rc);
   const float *y = (const float *)(l.m + l.yoff);
   for (int r = 0; r < S; r++) for (int n = 0; n < l.N; n++) out[r * l.N + n] = y[r * l.N + n] * l.t[n];
@@ -337,6 +342,7 @@ static void kind_report(double n) {
   double s[4] = {0, 0, 0, 0};
   for (int i = 0; i < NLAYER; i++) if (L[i].run) s[i % 4] += L[i].ms;
   printf("VTA 층 종류별 qkv %.1f, proj %.1f, fc %.1f, fc2 %.1f ms\n", s[0] / n, s[1] / n, s[2] / n, s[3] / n);
+  printf("VTA 층 중 스트리밍(CMA 올리기·내리기) %.1f ms\n", STREAM_MS / n);
 }
 
 // lm_head (wte 전치, [V][D]) 계산. 2단계:
