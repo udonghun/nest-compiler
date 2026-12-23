@@ -1647,3 +1647,49 @@ TEST(VTASaverTest, fcStaysOnCPU) {
     EXPECT_EQ(0u, layer->countAfterOptimize(Kinded::Kind::ConvolutionNodeKind));
   }
 }
+
+/// [B, S, K] x [B, K, N], with the right side constant or not.
+static size_t countBatchMatMul(dim_t B, bool constant, Kinded::Kind kind) {
+  Module M;
+  Function *F = M.createFunction("main");
+  auto *lhs =
+      M.createPlaceholder(ElemKind::Int8QTy, {B, 20, 64}, 1.0 / 8, 0, "a", false);
+  Storage *rhs;
+  if (constant) {
+    auto *C = M.createConstant(ElemKind::Int8QTy, {B, 64, 32}, 1.0 / 128, 0, "w");
+    auto H = C->getPayloadMutable().getHandle<int8_t>();
+    for (dim_t i = 0; i < H.size(); i++) {
+      H.raw(i) = (i % (64 * 32)) % 101 - 50;
+    }
+    rhs = C;
+  } else {
+    rhs = M.createPlaceholder(ElemKind::Int8QTy, {B, 64, 32}, 1.0 / 128, 0, "b",
+                              false);
+  }
+  TypeRef OT = M.uniqueType(ElemKind::Int8QTy, {B, 20, 32}, 1.0 / 4, 0);
+  auto *outP = M.createPlaceholder(OT, "out", false);
+  auto *BMM = F->addNode(new BatchMatMulNode("bmm", OT, lhs, rhs));
+  F->createSave("ret", BMM, outP);
+  std::unique_ptr<Backend> backend(createBackend("VTA"));
+  CompilationContext cctx;
+  EXIT_ON_ERR(::glow::optimizeFunction(F, *backend, cctx));
+  size_t n = 0;
+  for (auto &node : F->getNodes()) {
+    n += node.getKind() == kind ||
+         (kind == Kinded::Kind::ConvolutionNodeKind &&
+          node.getKind() == Kinded::Kind::VTAConvolutionNodeKind);
+  }
+  return n;
+}
+
+TEST(VTASaverTest, batchMatMul) {
+  const auto BMM = Kinded::Kind::BatchMatMulNodeKind;
+  const auto Conv = Kinded::Kind::ConvolutionNodeKind;
+  // The same weights for every batch: one convolution over all rows.
+  for (dim_t B : {1, 3}) {
+    EXPECT_EQ(0u, countBatchMatMul(B, /* constant */ true, BMM));
+    EXPECT_EQ(1u, countBatchMatMul(B, /* constant */ true, Conv));
+  }
+  // Two activations: kept whole, not sliced per batch.
+  EXPECT_EQ(1u, countBatchMatMul(3, /* constant */ false, BMM));
+}

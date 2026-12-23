@@ -16,6 +16,7 @@
 
 namespace glow {
 
+class BatchMatMulNode;
 class Function;
 class FullyConnectedNode;
 class MatMulNode;
@@ -37,6 +38,15 @@ bool convertFCToVTAConv(Function *F, FullyConnectedNode &FC);
 /// zero bias if its right side is a Constant, that is, if it is a layer with
 /// weights and not a product of two activations. \returns true if replaced.
 bool convertMatMulToFC(Function *F, MatMulNode &MM);
+
+/// The same for the int8 \p BMM, [B, S, K] x [B, K, N], when its right side is
+/// a Constant holding the same weights for every batch: the batches become the
+/// rows of one [B * S, K] input. This is how a layer over [1, S, K] arrives.
+bool convertBatchMatMulToFC(Function *F, BatchMatMulNode &BMM);
+
+/// \returns false if -vta-matmul=false asks for products of two activations to
+/// be computed on the CPU.
+bool isVTAMatMulEnabled();
 
 } // namespace glow
 

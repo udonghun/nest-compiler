@@ -16,6 +16,8 @@
  *
  *****************************************************************************/
 
+#include "../VTACommon/VTAFullyConnected.h"
+#include "../VTACommon/VTARequantRounding.h"
 #include "VTA.h"
 #include "VTACodeGen/VTASaver.h"
 #include "glow/Graph/Graph.h"
@@ -4545,6 +4547,9 @@ void saveDebugPrintInst(const glow::DebugPrintInst *Inst, std::string *bundle,
     llvm_unreachable(msg.c_str());
   }
 }
+std::string getBufferExpr(Value *val, std::string *bundle,
+                          VTASaveContext *ctx);
+
 void saveSoftMaxInst(const glow::SoftMaxInst *Inst, std::string *bundle,
                      VTASaveContext *ctx) {
   auto src = Inst->getSrc();
@@ -4552,6 +4557,19 @@ void saveSoftMaxInst(const glow::SoftMaxInst *Inst, std::string *bundle,
 
   auto dest = Inst->getDest();
   auto destDims = dest->dims();
+
+  // softmax() in vtalib steps from row to row by the number of rows instead of
+  // the row length, so it is only right for one row. Call it per row.
+  if (srcDims[0] > 1) {
+    auto in = getBufferExpr(src, bundle, ctx);
+    auto out = getBufferExpr(dest, bundle, ctx);
+    const std::string K = std::to_string(srcDims[1]);
+    bundle->append("  for (size_t row = 0; row < " +
+                   std::to_string(srcDims[0]) + "; row++)\n    softmax(" + in +
+                   " + row * " + K + " * sizeof(float), " + out + " + row * " +
+                   K + " * sizeof(float), 1, " + K + ", 1, " + K + ");\n");
+    return;
+  }
 
   auto srcWeight = static_cast<WeightVar *>(src);
   if (srcWeight->getMutability() == glow::WeightVar::MutabilityKind::Mutable) {
@@ -4824,7 +4842,138 @@ struct BundleSaveCtx {
   std::string includeHeader;
   std::string symbolTable;
   std::string bundleConfig;
+  /// Functions the bundle needs besides vtalib. Empty for most networks.
+  std::string helpers;
 };
+
+/// Matrix products of two activations. The bundle carries these functions
+/// itself, so vtalib does not have to know about them.
+static const char *MATMUL_HELPERS = R"RAW(
+#include <cmath>
+#include <vector>
+namespace {
+// [batch, S, K] x [batch, K, N] on VTA, as a 1x1 convolution over [1, 1, S, K]
+// whose filter is filled in here. K and N are padded with zeros to blocks of 16.
+// The buffers may be uncached, so data is arranged in normal memory first.
+void vta_matmul(const int8_t *a, const int8_t *b, int8_t *out, int batch, int S,
+                int K, int N, int shift, VTACommandHandle cmd, uint32_t idEVTA) {
+  const int KP = (K + 15) / 16 * 16, NP = (N + 15) / 16 * 16;
+  std::vector<int8_t> in(S * KP), filter(NP * KP), res(S * NP);
+  std::vector<int32_t> half(NP, 1 << (shift - 1)); // round, do not truncate
+  int8_t *vIn = (int8_t *)VTABufferAlloc(in.size());
+  int8_t *vFilter = (int8_t *)VTABufferAlloc(filter.size());
+  int8_t *vBias = (int8_t *)VTABufferAlloc(NP * 4);
+  int8_t *vOut = (int8_t *)VTABufferAlloc(res.size());
+  memcpy(VTABufferGetVirtAddr(vBias), half.data(), NP * 4);
+  for (int i = 0; i < batch; i++, a += S * K, b += K * N, out += S * N) {
+    for (int s = 0; s < S; s++)
+      for (int k = 0; k < K; k++)
+        in[(k / 16 * S + s) * 16 + k % 16] = a[s * K + k];
+    for (int k = 0; k < K; k++)
+      for (int n = 0; n < N; n++)
+        filter[(n / 16 * (KP / 16) + k / 16) * 256 + n % 16 * 16 + k % 16] =
+            b[k * N + n];
+    memcpy(VTABufferGetVirtAddr(vIn), in.data(), in.size());
+    memcpy(VTABufferGetVirtAddr(vFilter), filter.data(), filter.size());
+    convolution_wo_tr(vIn, vFilter, (int32_t *)vBias, vOut, 1, 1, S, KP, NP, 1,
+                      1, 0, 1, 0, 1, shift, 1, S, cmd, 1, 1, S < 128 ? S : 128,
+                      idEVTA);
+    memcpy(res.data(), VTABufferGetVirtAddr(vOut), res.size());
+    for (int s = 0; s < S; s++)
+      for (int n = 0; n < N; n++)
+        out[s * N + n] = res[(n / 16 * S + s) * 16 + n % 16];
+  }
+  VTABufferFree(vIn);
+  VTABufferFree(vFilter);
+  VTABufferFree(vBias);
+  VTABufferFree(vOut);
+}
+
+// The same on the CPU, for any scales and offsets. Rounds halves up like
+// vta_matmul, so both give the same values.
+void cpu_matmul(const int8_t *a, const int8_t *b, int8_t *out, int batch, int S,
+                int K, int N, int32_t aOffset, int32_t bOffset,
+                int32_t outOffset, float scale) {
+  std::vector<int32_t> sum(N);
+  for (int i = 0; i < batch; i++, a += S * K, b += K * N)
+    for (int s = 0; s < S; s++, out += N) {
+      std::fill(sum.begin(), sum.end(), 0);
+      for (int k = 0; k < K; k++) {
+        const int32_t v = a[s * K + k] - aOffset;
+        for (int n = 0; n < N; n++)
+          sum[n] += v * (b[k * N + n] - bOffset);
+      }
+      for (int n = 0; n < N; n++) {
+        float r = std::floor(sum[n] * scale + 0.5f) + outOffset;
+        out[n] = r > 127 ? 127 : r < -128 ? -128 : (int8_t)r;
+      }
+    }
+}
+
+// Products that quantization left in float.
+void cpu_matmul_f32(const int8_t *a8, const int8_t *b8, int8_t *out8, int batch,
+                    int S, int K, int N) {
+  const float *a = (const float *)a8, *b = (const float *)b8;
+  float *out = (float *)out8;
+  for (int i = 0; i < batch; i++, a += S * K, b += K * N)
+    for (int s = 0; s < S; s++, out += N) {
+      std::fill(out, out + N, 0.0f);
+      for (int k = 0; k < K; k++)
+        for (int n = 0; n < N; n++)
+          out[n] += a[s * K + k] * b[k * N + n];
+    }
+}
+} // namespace
+)RAW";
+
+/// \p Inst is a MatMulInst or a BatchMatMulInst.
+template <typename InstTy>
+void saveMatMulInst(const InstTy *Inst, BundleSaveCtx &bundleCtx,
+                    VTASaveContext *ctx) {
+  std::string *bundle = &bundleCtx.bundle;
+  auto *lhs = Inst->getLHS(), *rhs = Inst->getRHS(), *dest = Inst->getDest();
+  TypeRef lhsTy = lhs->getType(), rhsTy = rhs->getType();
+  TypeRef destTy = dest->getType();
+  const ElemKind kind = destTy->getElementType();
+  if ((kind != ElemKind::Int8QTy && kind != ElemKind::FloatTy) ||
+      lhsTy->getElementType() != kind || rhsTy->getElementType() != kind) {
+    unsupportedType(Inst);
+  }
+  bundleCtx.helpers = MATMUL_HELPERS;
+
+  auto dims = lhsTy->dims();
+  const bool batched = dims.size() == 3;
+  const dim_t batch = batched ? dims[0] : 1;
+  const dim_t S = dims[batched], K = dims[batched + 1];
+  const dim_t N = destTy->dims().back();
+  auto a = getBufferExpr(lhs, bundle, ctx);
+  auto b = getBufferExpr(rhs, bundle, ctx);
+  auto out = getBufferExpr(dest, bundle, ctx);
+  const std::string args = "(" + a + ", " + b + ", " + out + ", " +
+                           std::to_string(batch) + ", " + std::to_string(S) +
+                           ", " + std::to_string(K) + ", " + std::to_string(N);
+  if (kind == ElemKind::FloatTy) {
+    bundle->append("  cpu_matmul_f32" + args + ");\n");
+    return;
+  }
+
+  Type biasTy(ElemKind::Int32QTy, {N}, lhsTy->getScale() * rhsTy->getScale(),
+              0);
+  const int shift = getVTARequantShift(lhsTy, rhsTy, &biasTy, destTy);
+  if (isVTAMatMulEnabled() && shift > 0) {
+    const std::string id = std::to_string(ctx->getIdxMultiEVTA());
+    bundle->append("  vta_matmul" + args + ", " + std::to_string(shift) +
+                   ", vtaCmdH" + (ctx->getIdxMultiEVTA() ? id : "") + ", " +
+                   id + ");\n");
+    return;
+  }
+  char scale[32];
+  snprintf(scale, sizeof(scale), "%.9g",
+           lhsTy->getScale() * rhsTy->getScale() / destTy->getScale());
+  bundle->append("  cpu_matmul" + args + ", " + std::to_string(lhsTy->getOffset()) +
+                 ", " + std::to_string(rhsTy->getOffset()) + ", " +
+                 std::to_string(destTy->getOffset()) + ", " + scale + ");\n");
+}
 
 void initBundleSave(struct BundleSaveCtx &bundleCtx, llvm::StringRef bundleName,
                     llvm::StringRef mainEntryName) {
@@ -5012,6 +5161,7 @@ void exportBundleEntry(llvm::StringRef outputDir, llvm::StringRef bundleName,
   std::ofstream fos(outputFile.c_str(), std::ios::out);
   fos.write(VTA_SAVE_COMMON.c_str(), VTA_SAVE_COMMON.size());
   fos.write(bundleCtx.includeHeader.c_str(), bundleCtx.includeHeader.size());
+  fos.write(bundleCtx.helpers.c_str(), bundleCtx.helpers.size());
   auto &symbolTable = bundleCtx.symbolTable;
   fos.write(symbolTable.c_str(), symbolTable.size());
   auto &bundleConfig = bundleCtx.bundleConfig;
@@ -5260,6 +5410,14 @@ void VTA::save(Function *F, llvm::StringRef outputDir,
     case Kinded::Kind::ElementPowInstKind: {
       auto I2 = llvm::cast<ElementPowInst>(&I);
       saveFloatBinaryInst(I2, "elempow_f32", &bundle, &ctx);
+      break;
+    }
+    case Kinded::Kind::MatMulInstKind: {
+      saveMatMulInst(llvm::cast<MatMulInst>(&I), bundleCtx, &ctx);
+      break;
+    }
+    case Kinded::Kind::BatchMatMulInstKind: {
+      saveMatMulInst(llvm::cast<BatchMatMulInst>(&I), bundleCtx, &ctx);
       break;
     }
     case Kinded::Kind::BatchedReduceAddInstKind: {

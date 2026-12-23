@@ -116,9 +116,9 @@ bool VTA::isOpSupported(const NodeInfo &NI) const {
                  ElemKind::Int32QTy));
 
   case Kinded::Kind::MatMulNodeKind:
-    // Only with constant weights: transformPostLowering makes these
-    // FullyConnected nodes and rejects the others.
-    return NI.allInputsAndOutputsHaveSameElemKind({ElemKind::Int8QTy});
+  case Kinded::Kind::BatchMatMulNodeKind:
+    return NI.allInputsAndOutputsHaveSameElemKind(
+        {ElemKind::FloatTy, ElemKind::Int8QTy});
 
   case Kinded::Kind::MaxPoolNodeKind:
     return NI.allInputsAndOutputsHaveSameElemKind(
@@ -352,6 +352,8 @@ bool VTA::verify(const IRFunction &IR) const {
 }
 
 bool VTA::shouldLower(const Node *N) const {
+  // Lowering BatchMatMul makes a slice and a MatMul per batch and a Concat,
+  // which has no int8 version here, so BatchMatMul counts as supported.
   return !isOpSupported(NodeInfo(*N));
 }
 
@@ -633,12 +635,10 @@ VTA::transformPostLowering(Function *F, CompilationContext &cctx,
         changed |= convertFCToVTAConv(F, *fullyConnected);
       }
     } else if (auto *MM = llvm::dyn_cast<MatMulNode>(&node)) {
-      if (convertMatMulToFC(F, *MM)) {
-        changed = true;
-      } else if (MM->getResult().getNumUsers()) {
-        return MAKE_ERR("VTA supports MatMul only with constant weights: " +
-                        MM->getName().str());
-      }
+      // Products of two activations stay MatMul nodes, see saveMatMulInst.
+      changed |= convertMatMulToFC(F, *MM);
+    } else if (auto *BMM = llvm::dyn_cast<BatchMatMulNode>(&node)) {
+      changed |= convertBatchMatMulToFC(F, *BMM);
     } else if (auto *rowwiseFC =
                    llvm::dyn_cast<RowwiseQuantizedFullyConnectedNode>(&node)) {
       changed |= quantizeRQFCFloatBias(F, *rowwiseFC);

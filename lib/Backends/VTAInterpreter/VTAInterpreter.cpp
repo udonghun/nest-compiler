@@ -1288,6 +1288,8 @@ Expected<bool> VTAInterpreter::transformPostLowering(
       }
     } else if (auto *MM = llvm::dyn_cast<MatMulNode>(&node)) {
       changed |= convertMatMulToFC(F, *MM);
+    } else if (auto *BMM = llvm::dyn_cast<BatchMatMulNode>(&node)) {
+      changed |= convertBatchMatMulToFC(F, *BMM);
     } else if (auto *rowwiseFC =
                    llvm::dyn_cast<RowwiseQuantizedFullyConnectedNode>(&node)) {
       changed |= quantizeRQFCFloatBias(F, *rowwiseFC);

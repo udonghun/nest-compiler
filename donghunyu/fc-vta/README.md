@@ -1,11 +1,11 @@
 # FullyConnected / MatMul 을 VTA 로 보내기
 
-2026-12-22, 브랜치 `fc-vta`. 서버 시뮬레이터까지 확인했고 **보드 측정은 아직 없다.**
+2026-12-22 ~ 23, 브랜치 `fc-vta`. 서버 시뮬레이터까지 확인했고 **보드 측정은 아직 없다.**
 
 ## 무엇이 바뀌었나
 
 NEST-C 의 VTA 백엔드는 Conv 만 FPGA 로 보내고 FullyConnected 는 ARM 에서 계산했다.
-상수 가중치 MatMul 은 아예 컴파일되지 않았다. 이제 둘 다 1x1 Conv 로 바꿔 VTA 로 보낸다.
+MatMul 은 아예 컴파일되지 않았다. 이제 FC 와 상수 가중치 MatMul 을 1x1 Conv 로 바꿔 VTA 로 보낸다.
 
 ```
 전:  x[S,K] ─ fullyconnected()            (ARM)
@@ -50,10 +50,38 @@ float 대비 평균 오차는 켜나 끄나 같다.
 - 이미 Conv 인 모델은 그대로다. ResNet-18 과 GPT-2 Conv 층 3개의 생성 코드·가중치가 이전 컴파일러와 같다.
 - `NESTC_EVTA_GRAPH_OPT=ON` 빌드에서도 단위 시험 35/35 통과, GPT-2 층과 Gemm-ReLU-Gemm 의 출력이 기본 빌드와 같다.
 
+## MatMul 확장 (2026-12-23)
+
+| MatMul | 전 | 후 |
+|---|---|---|
+| 3차원 `[B,S,K]` x 상수 가중치 | 컴파일 실패 | 배치를 행으로 합쳐 1x1 Conv 하나로 VTA |
+| 계산값 x 계산값 (어텐션의 QK, AV) | 컴파일 실패 | `vta_matmul()`: 실행할 때 오른쪽 값을 VTA 가중치 배치로 옮겨 1x1 Conv 로 계산 |
+| 스케일이 VTA 에 안 맞는 int8, 양자화가 안 된 float | 컴파일 실패 | `cpu_matmul()`, `cpu_matmul_f32()` |
+
+- K, N 이 16 의 배수가 아니면 0 으로 채운다. 상수 가중치 FC 는 아직 채우지 않고 CPU 에 남긴다.
+- 이 함수들은 vtalib(서브모듈)이 아니라 생성된 번들 코드에 들어간다. MatMul 이 없는 모델의 코드는 그대로다.
+- `-vta-matmul=false` 로 CPU 에서 계산할 수 있다. 반올림 규칙이 같아 결과는 비트까지 같다.
+- Glow 의 BatchMatMul 분해(Slice/Concat)를 VTA 에서는 하지 않는다. int8 Concat 이 없어 막혔던 부분이다.
+
+**함께 찾은 버그:** vtalib 의 `softmax()` 는 다음 행의 위치를 열 수가 아니라 행 수로 계산한다.
+한 행짜리(분류 모델)에서만 맞고, 여러 행이면 결과가 틀리고 메모리를 넘어 쓴다.
+서브모듈은 고치지 않고, 여러 행이면 한 행씩 호출하는 코드를 만들게 했다.
+
+시뮬레이터 결과:
+
+| 모델 | VTA 와 CPU MatMul 비교 |
+|---|---|
+| `[1,32,64]`, `[4,16,64]` x 상수 | Conv 로 변환됨. CPU FC 와 0.3% 가 1 단계 차이(절반값) |
+| 계산값끼리: 3x32x64x32, 3x20x64x20, 2x16x24x16, 2x150x32x150, 2D | 비트까지 같음 |
+| 어텐션 블록(3 헤드, 192 차원, 32 토큰: QKV-MatMul-Softmax-MatMul-출력층) | 곱셈 6 개가 모두 VTA. MatMul 을 CPU 로 돌린 것과 비트까지 같음 |
+
+어텐션 블록에서 층까지 전부 CPU 로 돌린 것과는 9% 가 최대 3 단계 다르다. FC 의 절반값 반올림 차이가
+softmax 를 거치며 커진 것이다. float 대비 평균 오차는 0.0646(VTA)과 0.0640(CPU)이다.
+
+**속도는 모른다.** 어텐션 MatMul 은 작아서(32x64x32) 버퍼 준비와 동기화가 계산보다 오래 걸릴 수 있다.
+보드에서 `-vta-matmul` 을 켜고 꺼서 재고, 느리면 크기 기준을 둬야 한다.
+
 ## 안 되는 것
 
-- 3차원 MatMul `[1,S,K] x [K,N]`: Glow 가 Slice/Concat 으로 나누는데 VTA 백엔드에 int8 Concat 이 없다.
-  ONNX 를 2차원(Gemm 또는 2D MatMul)으로 내보내야 한다.
-- 두 입력이 모두 활성값인 MatMul(어텐션의 QK, AV): 오류를 내고 멈춘다. 전처럼 CPU 번들로 나눠야 한다.
 - FC 뒤의 ReLU 는 Conv 에 합쳐지지 않고 ARM 에서 돈다.
-- LayerNorm, GELU, Softmax 는 여전히 VTA 번들 밖이다. 트랜스포머 전체가 번들 하나로 나오는 것은 아니다.
+- 트랜스포머 전체를 번들 하나로 만들려면 LayerNorm, GELU(또는 SiLU), Mul 이 더 필요하다. VTA 백엔드에 없다.

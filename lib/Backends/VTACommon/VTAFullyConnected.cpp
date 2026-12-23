@@ -29,6 +29,14 @@ static llvm::cl::opt<bool> vtaFCToConvOpt(
                    "convolutions when their shapes and scales allow it"),
     llvm::cl::init(true));
 
+static llvm::cl::opt<bool> vtaMatMulOpt(
+    "vta-matmul",
+    llvm::cl::desc("Run int8 MatMul of two activations, as in attention, on "
+                   "VTA when the scales allow it"),
+    llvm::cl::init(true));
+
+bool glow::isVTAMatMulEnabled() { return vtaMatMulOpt; }
+
 bool glow::convertFCToVTAConv(Function *F, FullyConnectedNode &FC) {
   if (!vtaFCToConvOpt || !FC.getResult().getNumUsers()) {
     return false;
@@ -83,24 +91,66 @@ bool glow::convertFCToVTAConv(Function *F, FullyConnectedNode &FC) {
   return true;
 }
 
-bool glow::convertMatMulToFC(Function *F, MatMulNode &MM) {
-  TypeRef inTy = MM.getLHS().getType();
-  TypeRef weightsTy = MM.getRHS().getType();
-  TypeRef outTy = MM.getResult().getType();
-  if (!MM.getResult().getNumUsers() ||
-      !llvm::isa<Constant>(MM.getRHS().getNode()) ||
-      inTy->getElementType() != ElemKind::Int8QTy ||
-      weightsTy->getElementType() != ElemKind::Int8QTy ||
-      outTy->getElementType() != ElemKind::Int8QTy) {
-    return false;
-  }
+/// \returns a FullyConnected of \p in and the int8 \p weights without a bias.
+static Node *createFCWithoutBias(Function *F, const std::string &name,
+                                 NodeValue in, Constant *weights,
+                                 TypeRef outTy) {
   Constant *bias = F->getParent()->createConstant(
       ElemKind::Int32QTy, {outTy->dims()[1]},
-      inTy->getScale() * weightsTy->getScale(), 0,
-      MM.getName().str() + "_vta_bias");
+      in.getType()->getScale() * weights->getType()->getScale(), 0,
+      name + "_vta_bias");
   bias->getPayloadMutable().zero();
-  auto *FC = F->createFullyConnected(MM.getName(), MM.getLHS(), MM.getRHS(),
-                                     bias, outTy, /* axis */ 1);
-  MM.getResult().replaceAllUsesOfWith(FC);
+  return F->createFullyConnected(name, in, weights, bias, outTy, /* axis */ 1);
+}
+
+static bool isInt8(TypeRef a, TypeRef b, TypeRef c) {
+  return a->getElementType() == ElemKind::Int8QTy &&
+         b->getElementType() == ElemKind::Int8QTy &&
+         c->getElementType() == ElemKind::Int8QTy;
+}
+
+bool glow::convertMatMulToFC(Function *F, MatMulNode &MM) {
+  TypeRef outTy = MM.getResult().getType();
+  auto *weights = llvm::dyn_cast<Constant>(MM.getRHS().getNode());
+  if (!weights || !MM.getResult().getNumUsers() ||
+      !isInt8(MM.getLHS().getType(), weights->getType(), outTy)) {
+    return false;
+  }
+  MM.getResult().replaceAllUsesOfWith(createFCWithoutBias(
+      F, MM.getName().str(), MM.getLHS(), weights, outTy));
+  return true;
+}
+
+bool glow::convertBatchMatMulToFC(Function *F, BatchMatMulNode &BMM) {
+  TypeRef inTy = BMM.getLHS().getType();
+  TypeRef outTy = BMM.getResult().getType();
+  auto *batched = llvm::dyn_cast<Constant>(BMM.getRHS().getNode());
+  if (!batched || !BMM.getResult().getNumUsers() ||
+      !isInt8(inTy, batched->getType(), outTy)) {
+    return false;
+  }
+  const dim_t B = inTy->dims()[0], S = inTy->dims()[1], K = inTy->dims()[2];
+  const dim_t N = outTy->dims()[2];
+  auto src = batched->getPayload().getHandle<int8_t>();
+  for (dim_t i = K * N, e = src.size(); i < e; i++) {
+    if (src.raw(i) != src.raw(i - K * N)) {
+      return false;
+    }
+  }
+
+  Module *M = F->getParent();
+  const std::string name = BMM.getName().str();
+  Constant *weights =
+      M->createConstant(M->uniqueTypeWithNewShape(batched->getType(), {K, N}),
+                        name + "_vta_weights");
+  auto dst = weights->getPayloadMutable().getHandle<int8_t>();
+  for (dim_t i = 0; i < K * N; i++) {
+    dst.raw(i) = src.raw(i);
+  }
+  auto *in = F->createReshape(name + "_vta_rows", BMM.getLHS(), {B * S, K});
+  auto *FC = createFCWithoutBias(F, name, in, weights,
+                                 M->uniqueTypeWithNewShape(outTy, {B * S, N}));
+  BMM.getResult().replaceAllUsesOfWith(
+      F->createReshape(name + "_vta_batches", FC, {B, S, N}));
   return true;
 }
