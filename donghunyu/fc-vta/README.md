@@ -78,10 +78,15 @@ float 대비 평균 오차는 켜나 끄나 같다.
 어텐션 블록에서 층까지 전부 CPU 로 돌린 것과는 9% 가 최대 3 단계 다르다. FC 의 절반값 반올림 차이가
 softmax 를 거치며 커진 것이다. float 대비 평균 오차는 0.0646(VTA)과 0.0640(CPU)이다.
 
+그 밖의 확인: VTASaverTest 36/36, NESTVTABackendTest 12/12(둘 다 기본과 NESTC_EVTA_GRAPH_OPT=ON),
+VTABundleOpsTest 16/16, NESTVTAInterpreterBackendTest 4/4. GRAPH_OPT 빌드로 만든 번들도 결과가 같다.
+ResNet-18 과 GPT-2 층 3 개(l0_fc, l5_proj, l11_fc2)는 원래 컴파일러와 코드, 가중치가 똑같다.
+
 **속도는 모른다.** 어텐션 MatMul 은 작아서(32x64x32) 버퍼 준비와 동기화가 계산보다 오래 걸릴 수 있다.
 보드에서 `-vta-matmul` 을 켜고 꺼서 재고, 느리면 크기 기준을 둬야 한다.
 
 ## 안 되는 것
 
 - FC 뒤의 ReLU 는 Conv 에 합쳐지지 않고 ARM 에서 돈다.
-- 트랜스포머 전체를 번들 하나로 만들려면 LayerNorm, GELU(또는 SiLU), Mul 이 더 필요하다. VTA 백엔드에 없다.
+- 트랜스포머 전체를 번들 하나로 만들려면 LayerNorm 과 GELU(또는 SiLU)가 더 필요하다. VTA 백엔드에
+  직접 지원하는 코드가 없다. Mul 은 float 로 ARM 에서만 된다.
